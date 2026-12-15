@@ -20,7 +20,7 @@ import type { WorkspaceService } from '../workspaces.js';
 import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, switchSessionForAdmin, type CommandServices, type TargetInfo } from './commands.js';
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
-import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer } from './format.js';
+import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
 import { createReplayGuard, parseInbound, type InboundMessage } from './inbound.js';
 import {
   approvalCard, approvalMemo, approvalSettledCards, closureOutcome, describeAnswers, questionBodyNotice, questionCard, questionCardKind,
@@ -232,20 +232,35 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }));
   }
 
-  async function reply(message: InboundMessage, round: Round, text: string): Promise<void> {
+  async function reply(message: InboundMessage, round: Round, text: string, fallback = false): Promise<void> {
     if (closed) return;
-    const content = limitBytes(text, MAX_REPLY_BYTES);
+    const [content, ...continuations] = splitMessage(text, MAX_REPLY_BYTES);
     const streamId = `stream_${randomUUID()}`;
-    rounds.reply(round, content);
     const startedAt = Date.now();
     const meta = { roundId: round.id, chatId: message.chat, userId: message.user, reqId: message.reqId };
     try {
       const ack = await client.replyStream(message.frame, streamId, content, true);
-      journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), durationMs: Date.now() - startedAt });
+      rounds.reply(round, content);
+      journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), ...(fallback ? { fallback: 'markdown' } : {}), durationMs: Date.now() - startedAt });
     } catch (error) {
       status.count('failures');
       log.warn('WeCom reply failed');
       journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { streamId, content, finish: true }, error, durationMs: Date.now() - startedAt });
+      return;
+    }
+    for (const part of continuations) {
+      if (closed) return;
+      const chunkStartedAt = Date.now();
+      try {
+        const ack = await client.sendMessage(message.chat, { msgtype: 'markdown', markdown: { content: part } });
+        rounds.reply(round, part);
+        journal.write({ event: 'wecom.reply', ...meta, continuation: true, request: { msgtype: 'markdown', content: part }, response: ackSummary(ack), durationMs: Date.now() - chunkStartedAt });
+      } catch (error) {
+        status.count('failures');
+        log.warn('WeCom reply continuation failed');
+        journal.write({ event: 'wecom.reply', level: 'warn', ...meta, continuation: true, request: { msgtype: 'markdown', content: part }, error, durationMs: Date.now() - chunkStartedAt });
+        return;
+      }
     }
   }
 
@@ -259,8 +274,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (closed) return;
     const content = limitBytes(text, MAX_REPLY_BYTES);
     const [first, ...restCards] = cards;
-    if (!first) { await reply(message, round, content); return; }
-    const streamId = `stream_${randomUUID()}`;
+    if (!first) { await reply(message, round, text); return; }
     const startedAt = Date.now();
     const meta = { roundId: round.id, chatId: message.chat, userId: message.user, reqId: message.reqId };
     try {
@@ -271,14 +285,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
       status.count('failures');
       log.warn('WeCom card reply failed; sending the numbered list instead');
       journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { templateCard: first }, error, durationMs: Date.now() - startedAt });
-      rounds.reply(round, content);
-      try {
-        const ack = await client.replyStream(message.frame, streamId, content, true);
-        journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), fallback: 'markdown', durationMs: Date.now() - startedAt });
-      } catch (again) {
-        status.count('failures');
-        journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { streamId, content, finish: true }, error: again, durationMs: Date.now() - startedAt });
-      }
+      await reply(message, round, text, true);
       return;
     }
     // A list that needs several cards: the reply carried the first, the rest

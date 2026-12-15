@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBridge } from '../dist/host/bridge/index.js';
 import { createCatalogService } from '../dist/host/catalog.js';
-import { extractSessionPointer } from '../dist/host/bridge/format.js';
+import { byteLength, extractSessionPointer, MAX_REPLY_BYTES } from '../dist/host/bridge/format.js';
 import { createModelService } from '../dist/host/models.js';
 import { createObservationStore } from '../dist/host/observation.js';
 import { createRoundTracker } from '../dist/host/rounds.js';
@@ -2101,5 +2101,25 @@ test('typed and mixed answers are recorded on the cards too', async () => {
   const dead = h.client.cardUpdates.at(-1).card;
   assert.match(dead.main_title.desc, /1\. 北京；2\. 自己回答：大后天/);
   assert.match(dead.sub_title_text, /1\. 放哪里？\n2\. 什么时候？/, 'both questions are still there');
+  h.stop();
+});
+
+test('a long card fallback reply splits into a passive reply and markdown continuations', async () => {
+  const workspaces = Array.from({ length: 30 }, (_, index) => ({
+    id: `w${index}`, path: `/w/${'x'.repeat(120)}-${index}`, title: `${'标题'.repeat(20)}-${index}`, sessionIds: [],
+  }));
+  const h = await harness({ adminUserIds: ['root'] }, { workspaces }, { members: [] });
+  h.client.replyTemplateCard = async () => { throw new Error('card refused'); };
+  await h.send('/new', { chat: 'root', user: 'root' });
+
+  const first = h.client.replies[0]?.content ?? '';
+  const parts = [first, ...h.client.sends.filter(send => send.body.msgtype === 'markdown').map(send => send.body.markdown.content)];
+  const total = Number(/^（1\/(\d+)）\n/.exec(first)?.[1] ?? 0);
+  assert.ok(total > 1, 'the fallback text exceeded one reply');
+  assert.equal(parts.length, total, 'every chunk was sent');
+  for (const [index, part] of parts.entries()) {
+    assert.ok(part.startsWith(`（${index + 1}/${total}）\n`));
+    assert.ok(byteLength(part) <= MAX_REPLY_BYTES);
+  }
   h.stop();
 });

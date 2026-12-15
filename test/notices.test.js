@@ -68,7 +68,6 @@ test('every template fits the reply budget', () => {
     workspacePickerText('session', manyWorkspaces, ''),
     sessionPickerText(groups, 'session-9f3a1c7b2d4e').text,
     sessionPickerText(manySessions, undefined).text,
-    turnCompleteNotice(summary({ assistantText: long }), { title: '修复登录 Bug', workspace: '企业微信' }),
     questionNotice('session-9f3a1c7b2d4e', '修复登录 Bug', [
       { id: 'q1', question: '问题一'.repeat(200), options: [{ label: '选项'.repeat(100), description: '说明'.repeat(200) }] },
       { id: 'q2', question: '问题二', multiSelect: true, options: [{ label: 'a' }] },
@@ -81,6 +80,13 @@ test('every template fits the reply budget', () => {
   for (const text of texts) {
     assert.ok(byteLength(text) <= MAX_NOTICE_BYTES, `notice within ${MAX_NOTICE_BYTES} bytes: ${text.slice(0, 60)}…`);
   }
+});
+
+test('turn-complete notices keep the full assistant text; the outbox splits it', () => {
+  const long = '很长的助手回复。'.repeat(2000);
+  const text = turnCompleteNotice(summary({ assistantText: long }), { title: '修复登录 Bug', workspace: '企业微信' });
+  assert.ok(byteLength(text) > MAX_NOTICE_BYTES);
+  assert.ok(text.includes(long));
 });
 
 test('every per-Session notice carries a locator code that resolves back to it', () => {

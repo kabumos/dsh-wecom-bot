@@ -7,7 +7,7 @@ import type { WorkspaceOption } from '../../shared/protocol.js';
 import { ADMIN_CARD_TTL_MS, PICKER_BUTTON_LIMIT, PICKER_LIST_LIMIT, PICKER_PAGE_SIZE, pickerPages, type AdminCardOutcome } from './admin-actions.js';
 import { APPROVE_BUTTON, DENY_BUTTON, CHECKBOX_KEY, CANCEL_BUTTON, MAX_CARD_BUTTONS, MAX_CHECKBOX_OPTIONS, MAX_SELECT_OPTIONS, MAX_SELECT_QUESTIONS, OTHER_ID, PLACEHOLDER_OPTION, SETTLED_BUTTON, SUBMIT_BUTTON, adminTaskId, approvalTaskId, optionButton, questionKey, questionTaskId } from './cards.js';
 import {
-  byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, MAX_NOTICE_BYTES, oneLine, sessionToken, shortId,
+  byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, oneLine, sessionToken, shortId,
 } from './format.js';
 
 /**
@@ -602,7 +602,7 @@ export function turnCompleteNotice(summary: TurnSummary, info: { readonly title:
     ? `${title('✅', 'DSH 本轮完成')} · ${sessionLabel(info.title)}`
     : `${title('⚠️', `DSH 本轮结束（${inline(summary.reason, 40)}）`)} · ${sessionLabel(info.title)}`;
   const body = summary.assistantText
-    ? markdownBody(summary.assistantText, MAX_NOTICE_BYTES - 700)
+    ? markdownBody(summary.assistantText, Infinity)
     : '本轮没有可展示的文本回复。';
   return [
     header,

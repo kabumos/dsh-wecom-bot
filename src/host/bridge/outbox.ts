@@ -2,7 +2,7 @@ import type { TemplateCard, WSClient } from '@wecom/aibot-node-sdk';
 import type { Logger } from '../dsh.js';
 import type { Journal } from '../journal.js';
 import type { StatusTracker } from '../status.js';
-import { limitBytes, MAX_NOTICE_BYTES } from './format.js';
+import { limitBytes, MAX_NOTICE_BYTES, splitMessage } from './format.js';
 
 /**
  * Proactive WeCom messages (`sendMessage`). Messages wait while the socket
@@ -126,12 +126,20 @@ export function createOutbox(options: {
   return {
     enqueue(notice) {
       if (closed) return;
-      if (queue.length >= maxQueue) {
-        const dropped = queue.shift()!;
-        log.warn('WeCom notification queue full; dropping the oldest notification');
-        journal.write({ event: 'wecom.send.dropped', level: 'warn', chatId: dropped.chat, kind: dropped.kind });
+      // A card is one indivisible message with its own fallback text; a
+      // plain notice is split so long assistant replies are not truncated.
+      const parts = notice.card
+        ? [limitBytes(notice.text, MAX_NOTICE_BYTES)]
+        : splitMessage(notice.text, MAX_NOTICE_BYTES);
+      for (const text of parts) {
+        if (closed) return;
+        if (queue.length >= maxQueue) {
+          const dropped = queue.shift()!;
+          log.warn('WeCom notification queue full; dropping the oldest notification');
+          journal.write({ event: 'wecom.send.dropped', level: 'warn', chatId: dropped.chat, kind: dropped.kind });
+        }
+        queue.push({ ...notice, text });
       }
-      queue.push({ ...notice, text: limitBytes(notice.text, MAX_NOTICE_BYTES) });
       void drain();
     },
     setOnline(next) {

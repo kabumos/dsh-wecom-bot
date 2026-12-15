@@ -2,6 +2,10 @@
 
 `dsh-wecom-bot` is a single DeepSeek Harness plugin package: one `package.json`, one `src/`, one npm package. This file says where a change goes, which invariants it must keep, and how to ship. README.md owns user-facing behavior.
 
+## Deployment scenarios
+
+The fork serves personal and team deployments with no mode switch. The team goal is preventing task cross-talk (not confidentiality): each member's private chat only gets the notices of the Session bound to it. Admins still receive all broadcasts by default (like the personal setup); each admin can opt out of others' Session broadcasts for a quiet environment (keeping only system notices and their own bound chats), as recorded in [docs/modes.md](docs/modes.md). DSH web can view everything, group chats share one Session, and members approve their own Session's tool calls from WeCom. Change that document first when the rules change.
+
 ## Layout
 
 ```
@@ -50,6 +54,7 @@ node scripts/preview.mjs [--dark|--empty|--session]   # after `pnpm run build`; 
 - `sessionController.selectModel` also saves the deployment default — `models.ts` restores it right after.
 - A Session is `blank` until its first turn (hidden from DSH's list): treat it as usable; `state?refresh=1` and `catalogs.invalidate()` bypass the 3 s catalog cache.
 - **One message at a time per chat** (`serialize` in `bridge/index.ts`; tests await `bridge.whenIdle()`).
+- **Long plain text is split, never truncated.** `format.ts` owns `splitMarkdownBytes` / `splitMessage` (UTF-8 byte budget, line boundaries, code fences closed/reopened, `（i/n）` prefix); the outbox uses it for plain notices at `MAX_NOTICE_BYTES` and `reply()` uses it for command replies at `MAX_REPLY_BYTES` (first chunk passive `replyStream`, continuations proactive markdown `sendMessage`). Template cards stay one message. `turnCompleteNotice` keeps the full assistant text; the outbox splits it.
 - `/delete` and the page's 归档 archive via `workspaceRegistry.archiveSession(id, { stopActivity: true })`; never touch session files.
 - `/compact` takes `compaction` from the Agent's own composition (`agentPresets.serviceFor(agent, 'compaction')`, then `agent.ctx`, then host); never reimplement it or run it on a busy Session.
 - Every Session the Bot creates is titled `wecom-bot-<userid|chatid>` via `sessionTitle.rename`; failures are journaled, never fatal.
