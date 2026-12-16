@@ -661,6 +661,7 @@ test('a fresh store starts from the documented settings defaults', async () => {
   assert.deepEqual(store.settings(), {
     wsUrl: '',
     adminUserIds: [],
+    adminBroadcastMuted: [],
     adminWorkspaces: [],
     answerTimeoutMs: 1_800_000,
     approvalTimeoutMs: 1_800_000,
@@ -727,6 +728,7 @@ test('hand-edited settings are re-typed and clamped, never trusted', async () =>
   const settings = store.settings();
   assert.equal(settings.wsUrl, '', 'a non-string endpoint is not an endpoint');
   assert.deepEqual(settings.adminUserIds, ['root', 'root2']);
+  assert.deepEqual(settings.adminBroadcastMuted, []);
   assert.deepEqual(settings.adminWorkspaces, []);
   assert.equal(settings.answerTimeoutMs, 86_400_000, 'clamped to the documented maximum');
   assert.equal(settings.approvalTimeoutMs, 86_400_000, 'an approval is valid for at most a day');
@@ -749,6 +751,7 @@ test('a file without a settings block keeps its groups and gets the defaults', a
   assert.deepEqual(store.settings(), {
     wsUrl: '',
     adminUserIds: [],
+    adminBroadcastMuted: [],
     adminWorkspaces: [],
     answerTimeoutMs: 1_800_000,
     approvalTimeoutMs: 1_800_000,

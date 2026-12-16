@@ -124,6 +124,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
   // The bridge reads these on every message, so a settings edit is handed to
   // the running bridge rather than replacing it (see `updateSettings`).
   let settings = deps.settings;
+  /** Muted administrators still get their own bound/selected Sessions. */
+  const broadcastOff = (admin: string) => (settings.adminBroadcastMuted ?? []).includes(admin);
   const policyFor = () => createAccessPolicy(settings, {
     memberOf: message => router.store.get(bindingKeyFor(message))?.groupId,
   });
@@ -141,8 +143,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (notice.interactionNonce && !interactions.isPending(notice.interactionNonce)) return false;
     // Approval recipients are scoped administrators only, never a bound member.
     const scopedAdmin = admin && await directory.permitted(notice.sessionId);
-    if (notice.kind === 'approval' || notice.kind === 'approval-request') return scopedAdmin;
-    return router.forSession(notice.sessionId).some(binding => binding.id === notice.chat) || scopedAdmin;
+    const bound = router.forSession(notice.sessionId).some(binding => binding.id === notice.chat);
+    const selected = admin && selection.get(notice.chat, notice.chat) === notice.sessionId;
+    const broadcasting = scopedAdmin && !broadcastOff(notice.chat);
+    if (notice.kind === 'approval' || notice.kind === 'approval-request') {
+      return scopedAdmin && (!broadcastOff(notice.chat) || bound || selected);
+    }
+    return bound || selected || broadcasting;
   } });
   const replay = createReplayGuard();
   const lifetime = new AbortController();
@@ -213,7 +220,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const chats = new Set<string>();
     for (const binding of router.forSession(sessionId)) chats.add(binding.id);
     if (settings.adminUserIds.length && await directory.permitted(sessionId)) {
-      for (const admin of settings.adminUserIds) chats.add(admin);
+      for (const admin of settings.adminUserIds) {
+        if (!broadcastOff(admin) || selection.get(admin, admin) === sessionId) chats.add(admin);
+      }
     }
     const unique = [...chats];
     if (!unique.length) {
@@ -1011,7 +1020,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const info = await directory.describe(sessionId);
     const permitted = await directory.permitted(sessionId);
     if (stale(ticket) || request.signal?.aborted) return next();
-    const admins = permitted ? [...settings.adminUserIds] : [];
+    const boundChats = new Set(router.forSession(sessionId).map(binding => binding.id));
+    const admins = permitted
+      ? settings.adminUserIds.filter(admin => !broadcastOff(admin) || boundChats.has(admin) || selection.get(admin, admin) === sessionId)
+      : [];
     if (!admins.length) {
       journal.write({ event: 'dsh.approval', sessionId, toolName: request.toolName, remote: false, chats: [] });
       return next();
@@ -1124,16 +1136,21 @@ export function createBridge(deps: BridgeDeps): Bridge {
     updateSettings(next) {
       const adminsChanged = JSON.stringify(settings.adminUserIds) !== JSON.stringify(next.adminUserIds);
       const scopeChanged = JSON.stringify(settings.adminWorkspaces) !== JSON.stringify(next.adminWorkspaces);
-      if (adminsChanged || scopeChanged) {
+      const broadcastChanged = JSON.stringify(settings.adminBroadcastMuted) !== JSON.stringify(next.adminBroadcastMuted);
+      if (adminsChanged || scopeChanged || broadcastChanged) {
         // Invalidate operations still awaiting a catalog read or passive ACK;
         // do not interrupt turns DSH has already accepted or drop the socket.
         generation++;
-        for (const id of settings.adminUserIds) if (!next.adminUserIds.includes(id)) selection.clearChat(id);
       }
       if (adminsChanged || scopeChanged) {
+        for (const id of settings.adminUserIds) if (!next.adminUserIds.includes(id)) selection.clearChat(id);
+      }
+      if (adminsChanged || scopeChanged || broadcastChanged) {
         // An old nonce must not survive an approval-policy change. Questions
         // keep their original deadline; a new wait reads the new timeout.
         for (const pending of interactions.approvals.values()) pending.finish(null);
+      }
+      if (adminsChanged || scopeChanged) {
         // Pending administrator pickers belong to the old scope/administrator
         // list: their cards are retired rather than retried against new powers.
         adminActions.cancelAll();

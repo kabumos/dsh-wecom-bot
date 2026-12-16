@@ -339,7 +339,7 @@ export function finishedSession(id, { turn = 1, text = '完成', reason = 'compl
 
 export const baseSettings = {
   botId: 'bot', secretRef: 'WECOM_BOT_SECRET', wsUrl: '',
-  adminUserIds: [], adminWorkspaces: [],
+  adminUserIds: [], adminBroadcastMuted: [], adminWorkspaces: [],
   answerTimeoutMs: 1000, approvalTimeoutMs: 1_800_000, remoteApprovals: false,
 };
 

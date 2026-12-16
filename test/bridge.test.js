@@ -322,6 +322,44 @@ test('administrators receive notifications for their Workspace scope only', asyn
   scoped.stop();
 });
 
+test('an administrator who turns off broadcasts stops receiving other Sessions notices', async () => {
+  const h = await harness({ adminUserIds: ['root', 'boss'], adminBroadcastMuted: ['root'] }, {}, {
+    members: [['user', 'root'], ['user', 'alice'], ['user', 'boss']],
+  });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  const chats = await h.endTurn('session-created-1', { text: '别人的结果' });
+  assert.deepEqual(chats, ['alice', 'boss'], 'muted root is excluded, boss is not');
+  assert.deepEqual(sentChats(h), ['alice', 'boss']);
+  assert.equal(h.client.sends.some(send => send.chat === 'root'), false);
+
+  // Turning the broadcast back on reaches the next notice, without a reconnect.
+  h.bridge.updateSettings({ ...h.settings, adminBroadcastMuted: [] });
+  const again = await h.endTurn('session-created-1', { text: '别人的又一条结果' });
+  assert.deepEqual(again, ['alice', 'root', 'boss']);
+  h.stop();
+});
+
+test('a muted administrator still receives their own Session, selected Session and system notices', async () => {
+  const h = await harness({ adminUserIds: ['root'], adminBroadcastMuted: ['root'] }, {
+    workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1'] }],
+  }, { members: [['user', 'root'], ['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('我的问题', { chat: 'root', user: 'root' });
+  const own = await h.endTurn('session-created-1', { text: '我的结果' });
+  assert.ok(own.includes('root'), 'own bound Session is still delivered');
+
+  await h.send('/session s1', { chat: 'root', user: 'root' });
+  const selected = await h.endTurn('s1', { text: '选中的结果' });
+  assert.ok(selected.includes('root'), 'the currently selected Session is still delivered');
+
+  h.bridge.notify('root', '授权成功', 'authorized');
+  await settle();
+  assert.ok(h.client.sends.some(send => send.chat === 'root' && send.body.markdown.content.includes('授权成功')),
+    'system notices are not Session broadcasts');
+  h.stop();
+});
+
 test('only administrators may list or switch Sessions; everyone else stays on their own', async () => {
   const h = await harness({}, { workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1', 's2'] }] });
   await h.send('/session');

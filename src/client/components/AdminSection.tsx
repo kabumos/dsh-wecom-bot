@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { BridgeStateView, GroupView } from '../../shared/protocol.ts';
 import { useStoreApply, useStoreSettingsSave } from '../hooks.ts';
 import { addMember, displayPath, personKey, scopeIncludes, scopeSummary, setLabel, toggle, toggleScope } from '../model.ts';
@@ -9,9 +9,11 @@ import { Dialog, Editor, FactRow, FormFooter, Notice, PersonButton, PersonDialog
 /**
  * 管理员: who may create and switch Sessions (/new, /session), approve
  * tool calls in a private chat, and receive notices from the Workspaces in
- * scope. The list and the scope are the store's settings block, applied live
- * without a reconnect, so every edit here is written on the click — there is
- * no 保存. Administrator powers are independent of group membership.
+ * scope. Each administrator can turn off broadcasts of other Sessions for a
+ * quiet environment. The list, the scope and the broadcast switches are the
+ * store's settings block, applied live without a reconnect, so every edit here
+ * is written on the click — there is no 保存. Administrator powers are
+ * independent of group membership.
  */
 export function AdminSection({ state, disabled, onChanged }: {
   state: BridgeStateView | undefined;
@@ -19,8 +21,11 @@ export function AdminSection({ state, disabled, onChanged }: {
   onChanged(): void;
 }) {
   const storedIds = state?.settings?.adminUserIds ?? [];
+  const storedMuted = state?.settings?.adminBroadcastMuted ?? [];
   const storedScope = state?.settings?.adminWorkspaces ?? [];
-  const [draft, setDraft] = useState(() => ({ adminUserIds: [...storedIds], adminWorkspaces: [...storedScope] }));
+  const [draft, setDraft] = useState(() => ({
+    adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope],
+  }));
   const [picking, setPicking] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const save = useStoreSettingsSave(onChanged);
@@ -34,10 +39,10 @@ export function AdminSection({ state, disabled, onChanged }: {
   // Rebase on the store's copy whenever its values move — keyed by the values,
   // not by the polled object, so a poll repeating what this card already shows
   // cannot undo an optimistic click while its write is in flight.
-  const storedKey = `${storedIds.join('\u0000')}\u0001${storedScope.join('\u0000')}`;
+  const storedKey = `${storedIds.join('\u0000')}\u0001${storedMuted.join('\u0000')}\u0001${storedScope.join('\u0000')}`;
   useEffect(() => {
-    setDraft({ adminUserIds: [...storedIds], adminWorkspaces: [...storedScope] });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the two lists
+    setDraft({ adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the three lists
   }, [storedKey]);
 
   /**
@@ -45,9 +50,13 @@ export function AdminSection({ state, disabled, onChanged }: {
    * from the store when the write fails, so the list never shows an unsaved
    * change. Only the array that moved is part of the patch.
    */
-  const apply = async (patch: Partial<{ adminUserIds: string[]; adminWorkspaces: string[] }>): Promise<void> => {
+  const apply = async (patch: Partial<{
+    adminUserIds: string[]; adminBroadcastMuted: string[]; adminWorkspaces: string[];
+  }>): Promise<void> => {
     setDraft(current => ({ ...current, ...patch }));
-    if (!(await save.save(patch))) setDraft({ adminUserIds: [...storedIds], adminWorkspaces: [...storedScope] });
+    if (!(await save.save(patch))) {
+      setDraft({ adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope] });
+    }
   };
 
   const known = new Map(admins.map(admin => [admin.id, admin]));
@@ -57,7 +66,7 @@ export function AdminSection({ state, disabled, onChanged }: {
       id="admins"
       title="管理员"
       count={draft.adminUserIds.length ? `${draft.adminUserIds.length} 人` : undefined}
-      description="可以在单聊中新建或切换会话（/new、/session）、审批工具调用，并接收通知范围内所有会话的通知。管理员无需加入分组。"
+      description="可以在单聊中新建或切换会话（/new、/session）、审批工具调用，并接收通知范围内所有会话的通知。关闭某位管理员的广播后，TA 不再收到其他会话的结果、提问、审批和错误；自己的会话与系统通知仍照常接收。管理员无需加入分组。"
       actions={
         <Button variant="outline" size="sm" icon={<IconPlus size={14} />} disabled={busy} aria-label="添加管理员" onClick={() => setPicking(true)}>
           添加
@@ -79,10 +88,17 @@ export function AdminSection({ state, disabled, onChanged }: {
                 label={known.get(id)?.label ?? ''}
                 groupName={known.get(id)?.groupName}
                 groups={groups}
+                broadcastMuted={draft.adminBroadcastMuted.includes(id)}
                 disabled={busy || routing.busy === personKey('user', id)}
                 onAssign={groupId => routing.apply(personKey('user', id), [addMember(groupId, 'user', id)])}
                 onNote={next => { void routing.apply(personKey('user', id), [setLabel(personKey('user', id), next)]); }}
-                onRemove={() => { void apply({ adminUserIds: toggle(draft.adminUserIds, id, false) }); }}
+                onBroadcast={next => { void apply({ adminBroadcastMuted: toggle(draft.adminBroadcastMuted, id, !next) }); }}
+                onRemove={() => { void apply({
+                  adminUserIds: toggle(draft.adminUserIds, id, false),
+                  ...(draft.adminBroadcastMuted.includes(id)
+                    ? { adminBroadcastMuted: draft.adminBroadcastMuted.filter(item => item !== id) }
+                    : {}),
+                }); }}
               />
             ))}
           </ul>
@@ -218,14 +234,16 @@ function AdminPicker({ open, state, current, onClose, onPick }: {
 }
 
 /** The name opens the details; an unassigned administrator can join a group explicitly. */
-function AdminRow({ id, label, groupName, groups, disabled, onAssign, onNote, onRemove }: {
+function AdminRow({ id, label, groupName, groups, broadcastMuted, disabled, onAssign, onNote, onBroadcast, onRemove }: {
   id: string;
   label: string;
   groupName?: string;
   groups: readonly Pick<GroupView, 'id' | 'name'>[];
+  broadcastMuted: boolean;
   disabled: boolean;
   onAssign(groupId: string): Promise<unknown>;
   onNote(next: string): void;
+  onBroadcast(next: boolean): void;
   onRemove(): void;
 }) {
   const [details, setDetails] = useState(false);
@@ -245,6 +263,15 @@ function AdminRow({ id, label, groupName, groups, disabled, onAssign, onNote, on
             不在任何分组
           </button>
         )}
+      </div>
+      <div className="wcb-switch-row">
+        <Switch
+          checked={!broadcastMuted}
+          disabled={disabled}
+          label={`管理员 ${name} 接收其他会话广播`}
+          onChange={onBroadcast}
+        />
+        <span>{broadcastMuted ? '不接收其他会话广播' : '接收其他会话广播'}</span>
       </div>
       {assigning && !groupName && (
         <Editor>
