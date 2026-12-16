@@ -16,6 +16,7 @@ import type { TurnSummary } from '../turns.js';
 import type { InteractionDelivery } from '../interaction-transport.js';
 import type { Router } from '../routing.js';
 import type { SessionOperations } from '../session-ops.js';
+import type { SessionTitler } from '../session-title.js';
 import type { WorkspaceService } from '../workspaces.js';
 import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, switchSessionForAdmin, type CommandServices, type TargetInfo } from './commands.js';
 import { createAdminActionRegistry } from './admin-actions.js';
@@ -76,6 +77,8 @@ export interface BridgeDeps {
   readonly notificationOnly?: boolean;
   /** What was sent on each card, so a retired card can keep its content (default: this process only). */
   readonly cards?: CardMemory;
+  /** Retires legacy synthetic titles so DSH names Sessions from their prompts. */
+  readonly titles?: SessionTitler;
 }
 
 export interface Bridge {
@@ -378,6 +381,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
         outbox.enqueue({ chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed', sessionId, roundIds: [round.id] });
       }
     }
+    // Older Sessions were pinned to wecom-bot-<principal>; refreshing lets
+    // DSH's automatic title generator replace it on this prompt.
+    void deps.titles?.refreshLegacy(sessionId);
   }
 
   /**

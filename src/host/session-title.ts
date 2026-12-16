@@ -1,44 +1,39 @@
 import type { HostContext } from './dsh.js';
 
 /**
- * The Bot's own Session titles.
+ * Session titles.
  *
- * Every Session this plugin creates is named `wecom-bot-<principal>` — the
- * member's userid for a private chat, the chat's id for a group chat, i.e. the
- * same identity the membership is stored under. The sidebar then says which
- * WeCom conversation a Session belongs to instead of repeating its first
- * message.
+ * New Sessions are left untitled so DSH's own title service names them from
+ * the conversation — the same first-message summary other Sessions get.
  *
- * The title is written through DSH's `sessionTitle` service. Its explicit
- * `rename()` appends a `session/title` event with the `user` source, which
- * *pins* the title: the automatic first-prompt generator never renames the
- * Session afterwards, and never spends a model call on it.
- *
- * Naming is decoration, never a precondition: a Session that is not live in
- * the store yet, or a deployment without the service, must not fail the
- * message that created it. Every attempt lands in the journal instead.
+ * Older plugin versions pinned every Session to `wecom-bot-<principal>` via
+ * `sessionTitle.rename`. That `user` title stops DSH's automatic generator, so
+ * on the next prompt this helper asks DSH to refresh the title, which unpins it
+ * and lets the summary replace the synthetic name. All of this is decoration:
+ * a missing service or a refused refresh is journaled, never fatal.
  */
 
 export const SESSION_TITLE_PREFIX = 'wecom-bot-';
-
-/** The title for one WeCom principal (a userid, or a group chat's id). */
-export function sessionTitleFor(principal: string): string {
-  return `${SESSION_TITLE_PREFIX}${principal}`;
-}
 
 /** `ctx.sessions`: the in-memory Session store, for the live Session object. */
 export interface SessionStore {
   get(id: string): unknown;
 }
 
-/** `ctx.sessionTitle`: title folding plus the explicit, pinning rename. */
+export interface SessionTitleSnapshot {
+  readonly title: string;
+  readonly source?: { readonly kind?: string };
+}
+
+/** `ctx.sessionTitle`: title folding plus the explicit refresh. */
 export interface SessionTitleService {
-  rename(session: never, title: string): unknown;
+  get?(session: never): SessionTitleSnapshot | undefined;
+  refresh?(session: never, signal?: AbortSignal): Promise<unknown>;
 }
 
 export interface SessionTitler {
-  /** Give a just-created Session its Bot title; never throws. */
-  name(sessionId: string, title: string): void;
+  /** Replace a legacy pinned title on the next prompt; never throws. */
+  refreshLegacy(sessionId: string): Promise<void>;
 }
 
 export interface SessionTitlerOptions {
@@ -48,22 +43,28 @@ export interface SessionTitlerOptions {
 
 export function createSessionTitler(options: SessionTitlerOptions): SessionTitler {
   const journal = options.journal ?? { write() {} };
+  const refreshing = new Set<string>();
   return {
-    name(sessionId, title) {
+    async refreshLegacy(sessionId) {
       try {
         const sessions = options.ctx.get?.('sessions') as SessionStore | undefined;
         const titles = options.ctx.get?.('sessionTitle') as SessionTitleService | undefined;
         const session = sessions?.get?.(sessionId);
-        // `rename` requires the exact live Session object: a cold Session (or
-        // one this store does not hold) has no log to pin a title into.
-        if (!session || typeof titles?.rename !== 'function') {
-          journal.write({ event: 'dsh.session.title', sessionId, title, outcome: 'unavailable' });
-          return;
+        if (!session || typeof titles?.get !== 'function' || typeof titles?.refresh !== 'function') return;
+        const current = titles.get(session as never);
+        if (current?.source?.kind !== 'user' || !current.title.startsWith(SESSION_TITLE_PREFIX)) return;
+        if (refreshing.has(sessionId)) return;
+        refreshing.add(sessionId);
+        try {
+          await titles.refresh(session as never);
+          journal.write({ event: 'dsh.session.title', sessionId, outcome: 'refreshed' });
+        } catch (error) {
+          journal.write({ event: 'dsh.session.title', level: 'warn', sessionId, outcome: 'refresh-failed', error });
+        } finally {
+          refreshing.delete(sessionId);
         }
-        titles.rename(session as never, title);
-        journal.write({ event: 'dsh.session.title', sessionId, title, outcome: 'renamed' });
       } catch (error) {
-        journal.write({ event: 'dsh.session.title', level: 'warn', sessionId, title, error });
+        journal.write({ event: 'dsh.session.title', level: 'warn', sessionId, outcome: 'refresh-failed', error });
       }
     },
   };

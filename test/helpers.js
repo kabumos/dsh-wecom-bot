@@ -170,6 +170,7 @@ export function fakeHost({
   const compactions = [];
   const agentResolutions = [];
   const renames = [];
+  const titleRefreshes = [];
   const liveAgents = new Map();
   const compacted = compactResult === undefined
     ? { compactionId: 'c1', summarySeq: 30, shadowedSeqs: [1, 2, 3], shadowedTokenCount: 1234 }
@@ -206,6 +207,22 @@ export function fakeHost({
   };
   const titleService = {
     rename(session, title) { renames.push({ sessionId: session.id, title }); return { title }; },
+    get(session) {
+      const row = rows.find(item => item.sessionId === session.id);
+      const title = row?.projections?.values?.title;
+      if (typeof title !== 'string') return undefined;
+      return { title, source: { kind: row?.titleSource ?? 'user' } };
+    },
+    async refresh(session) {
+      titleRefreshes.push({ sessionId: session.id });
+      const row = rows.find(item => item.sessionId === session.id);
+      if (row) {
+        row.projections ??= { values: {} };
+        row.projections.values.title = '自动标题';
+        row.titleSource = 'provider';
+      }
+      return { title: '自动标题' };
+    },
   };
   // Every Session this fake creates is live, exactly like the real store's.
   const liveSessions = new Map();
@@ -217,7 +234,7 @@ export function fakeHost({
   };
   const ctx = {
     handlers, prompts, cancels, listCalls, creates, selections, defaultSaves, compactions,
-    agentResolutions, renames, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
+    agentResolutions, renames, titleRefreshes, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
     on(name, fn) { handlers.set(name, fn); return () => { if (handlers.get(name) === fn) handlers.delete(name); }; },
     get(name) {
       if (name === 'workspaceRegistry') return registry;

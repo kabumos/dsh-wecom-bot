@@ -5,7 +5,6 @@ import type { CatalogService, SessionCatalog } from './catalog.js';
 import type { SessionController } from './dsh.js';
 import type { ModelService } from './models.js';
 import type { PermissionService } from './permissions.js';
-import { sessionTitleFor, type SessionTitler } from './session-title.js';
 import type { PluginStore } from './store.js';
 import type { WorkspaceService } from './workspaces.js';
 
@@ -86,8 +85,6 @@ export interface SessionProvisionerOptions {
   readonly catalogs: CatalogService;
   readonly bindings: Pick<PluginStore, 'get' | 'update'>;
   readonly bindingKey: (binding: BindingRecord) => string;
-  /** Names a Session this provisioner creates; optional and best-effort. */
-  readonly titles?: SessionTitler;
   /** How long a "missing Session" verdict is trusted before rebuilding the catalog. */
   readonly rebuildIntervalMs?: number;
   now?(): number;
@@ -204,10 +201,6 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
       const updated = await options.bindings.update(key, { sessionId: created.sessionId }, binding);
       if (!updated) throw new SessionBindingChangedError();
       assertCurrent(updated);
-      // The Session is named after the principal that owns it — a userid for a
-      // private chat, a chatid for a group — so the DSH sidebar says which WeCom
-      // conversation it belongs to.
-      options.titles?.name(created.sessionId, sessionTitleFor(binding.id));
       journal.write({
         event: 'binding.session.created', binding: options.bindingKey(binding),
         sessionId: created.sessionId, workspace: workspace.path, workspaceId: workspace.id,

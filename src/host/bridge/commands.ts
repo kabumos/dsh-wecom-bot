@@ -17,7 +17,6 @@ import {
   sessionSwitchedText, title, workspacePickerCard, workspacePickerText,
 } from './notices.js';
 import type { AccessPolicy } from './policy.js';
-import { sessionTitleFor } from '../session-title.js';
 import type { SelectionStore } from './selection.js';
 
 /** Slash commands sent from WeCom. Every handler answers with one passive reply. */
@@ -162,7 +161,7 @@ export async function createSessionForAdmin(
   input: { readonly chat: string; readonly user: string; readonly workspace: string; readonly roundId?: string },
   current: () => boolean = () => true,
 ): Promise<{ readonly sessionId: string; readonly workspaceTitle: string } | undefined> {
-  const created = await services.ops.create({ workspace: input.workspace, title: sessionTitleFor(input.user) });
+  const created = await services.ops.create({ workspace: input.workspace });
   if (!current()) return undefined;
   services.selection.set(input.chat, input.user, created.sessionId);
   try {
