@@ -1,6 +1,5 @@
 import type { AgentRef, AgentService, CompactionResult, CompactionService, HostContext } from './dsh.js';
 import type { CatalogService } from './catalog.js';
-import type { SessionTitler } from './session-title.js';
 import type { WorkspaceService } from './workspaces.js';
 
 /**
@@ -17,8 +16,8 @@ import type { WorkspaceService } from './workspaces.js';
  *   command does. The service is read from the *agent's* context, not this
  *   plugin's: an agent preset composes `compaction` inside an isolated group,
  *   so the host plane never provides it (see {@link compactionFor}).
- * - **create** a Session in a chosen Workspace (administrator `/new`), titled
- *   so the DSH sidebar names the WeCom conversation it belongs to.
+ * - **create** a Session in a chosen Workspace (administrator `/new`), with
+ *   DSH's own automatic title left in place.
  *
  * Every method throws a Chinese, user-facing error message: the command layer
  * only wraps them in the Bot's reply shape.
@@ -29,8 +28,6 @@ export interface CreateSessionRequest {
   readonly workspace: string;
   /** Agent preset; omitted means the DSH default. */
   readonly preset?: string;
-  /** Session title; omitted leaves DSH's own titling alone. */
-  readonly title?: string;
 }
 
 export interface CompactOutcome {
@@ -51,7 +48,6 @@ export interface SessionOperationsOptions {
   readonly ctx: Pick<HostContext, 'sessionController' | 'get'>;
   readonly workspaces: WorkspaceService;
   readonly catalogs?: CatalogService;
-  readonly titles?: SessionTitler;
   readonly journal?: { write(record: Record<string, unknown>): void };
 }
 
@@ -166,7 +162,6 @@ export function createSessionOperations(options: SessionOperationsOptions): Sess
           ...(preset ? { agentPreset: preset } : {}),
         });
         options.catalogs?.invalidate();
-        if (request.title) options.titles?.name(created.sessionId, request.title);
         journal.write({
           event: 'dsh.session.create', sessionId: created.sessionId,
           workspace: workspace.path, workspaceId: workspace.id, preset: preset || null, source: 'wecom-admin',

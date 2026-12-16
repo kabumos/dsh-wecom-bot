@@ -56,11 +56,11 @@ async function harness(settings = {}, hostOptions = {}, extra = {}) {
   const titles = createSessionTitler({ ctx, journal });
   const provisioner = createSessionProvisioner({
     sessionController: ctx.sessionController, models, workspaces, catalogs, bindings: store,
-    bindingKey: binding => `${binding.kind}:${binding.id}`, titles, journal, log: silent,
+    bindingKey: binding => `${binding.kind}:${binding.id}`, journal, log: silent,
   });
   const resolved = { ...baseSettings, ...settings };
   const router = createRouter({ store, provisioner, log: silent });
-  const ops = createSessionOperations({ ctx, workspaces, catalogs, titles, journal });
+  const ops = createSessionOperations({ ctx, workspaces, catalogs, journal });
 
   await store.load();
   if (extra.group) await store.updateGroup('default', extra.group);
@@ -73,7 +73,7 @@ async function harness(settings = {}, hostOptions = {}, extra = {}) {
 
   const bridge = createBridge({
     ctx, client, settings: resolved, router, journal, observations, rounds, catalogs, log: silent,
-    ops, workspaces,
+    ops, workspaces, titles,
   });
   const stop = bridge.start();
   // `emit` is fire-and-forget, exactly like the socket in production — so wait
@@ -889,22 +889,32 @@ test('/status reports the whole Session: Workspace, preset, model, effort, conte
   h.stop();
 });
 
-test('a Session the Bot creates is titled after the conversation that owns it', async () => {
+test('a Session the Bot creates keeps DSH automatic title instead of a synthetic name', async () => {
   const h = await harness({ adminUserIds: ['root'] }, {}, {
     members: [['user', 'root'], ['user', 'alice'], ['group', 'group-1']],
   });
 
-  // A private chat: the member's own userid.
   await h.send('你好');
-  assert.deepEqual(h.ctx.renames, [{ sessionId: 'session-created-1', title: 'wecom-bot-alice' }]);
-
-  // A group chat: the chat's id, because that Session belongs to the whole group.
   await h.send('大家好', { chat: 'group-1', user: 'bob' });
-  assert.deepEqual(h.ctx.renames.at(-1), { sessionId: 'session-created-2', title: 'wecom-bot-group-1' });
-
-  // An administrator's `/new` in a single chat names their own userid.
   await h.send('/new', { chat: 'root', user: 'root' });
-  assert.deepEqual(h.ctx.renames.at(-1), { sessionId: 'session-created-3', title: 'wecom-bot-root' });
+  assert.equal(h.ctx.renames.length, 0, 'the plugin never pins a title on a new Session');
+  assert.equal(h.ctx.titleRefreshes.length, 0, 'new Sessions have no legacy title to refresh');
+  h.stop();
+});
+
+test('a legacy wecom-bot title is refreshed on the next prompt', async () => {
+  const h = await harness({}, {
+    sessions: [{
+      sessionId: 's1', updatedAt: 200, running: false, blank: false, cwd: TEST_WORKSPACE_PATH,
+      titleSource: 'user', projections: { values: { title: 'wecom-bot-alice' } },
+    }],
+  }, { members: [['user', 'alice']] });
+  await h.store.update('user:alice', { sessionId: 's1' });
+  h.ctx.liveSessions.set('s1', { id: 's1' });
+  await h.send('你好');
+  await settle();
+  assert.deepEqual(h.ctx.titleRefreshes, [{ sessionId: 's1' }]);
+  assert.equal(h.ctx.renames.length, 0);
   h.stop();
 });
 
