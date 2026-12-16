@@ -71,7 +71,7 @@ test('the 连接与日志 fields are validated against the store bounds the Host
 
 test('a settings patch carries only the fields the operator moved', () => {
   const stored = advancedSlice({
-    wsUrl: 'wss://openws.example', adminUserIds: [], adminWorkspaces: [],
+    wsUrl: 'wss://openws.example', adminUserIds: [], adminBroadcastMuted: [], adminWorkspaces: [],
     answerTimeoutMs: 1_800_000, approvalTimeoutMs: 1_800_000, remoteApprovals: false, logEnabled: true, logRetentionDays: 14,
   });
   assert.deepEqual(stored, {

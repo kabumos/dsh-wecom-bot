@@ -43,6 +43,8 @@ export interface BridgeSettings {
   /** Empty for the SDK default endpoint. */
   readonly wsUrl: string;
   readonly adminUserIds: readonly string[];
+  /** Administrators who opted out of broadcasts of other Sessions' content. */
+  readonly adminBroadcastMuted: readonly string[];
   /** Empty means every Workspace. */
   readonly adminWorkspaces: readonly string[];
   readonly answerTimeoutMs: number;
@@ -93,6 +95,7 @@ export function readBridgeSettings(config: PluginConfig, settings: StoreSettings
     secretRef: config.secretEnv.get().trim(),
     wsUrl: settings.wsUrl,
     adminUserIds: uniqueIds(settings.adminUserIds),
+    adminBroadcastMuted: uniqueIds(settings.adminBroadcastMuted),
     adminWorkspaces: uniqueIds(settings.adminWorkspaces),
     answerTimeoutMs: clamp(
       settings.answerTimeoutMs, MIN_ANSWER_TIMEOUT_MS, MAX_ANSWER_TIMEOUT_MS, DEFAULT_ANSWER_TIMEOUT_MS,

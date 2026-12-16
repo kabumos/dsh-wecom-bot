@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBridge } from '../dist/host/bridge/index.js';
 import { createCatalogService } from '../dist/host/catalog.js';
-import { extractSessionPointer } from '../dist/host/bridge/format.js';
+import { byteLength, extractSessionPointer, MAX_REPLY_BYTES } from '../dist/host/bridge/format.js';
 import { createModelService } from '../dist/host/models.js';
 import { createObservationStore } from '../dist/host/observation.js';
 import { createRoundTracker } from '../dist/host/rounds.js';
@@ -22,6 +22,9 @@ import {
 } from './helpers.js';
 
 const silent = { warn() {}, error() {}, info() {} };
+const TEST_PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16),
+]);
 
 /**
  * The whole Host stack below the socket: store → router → provisioner → bridge.
@@ -152,6 +155,63 @@ test('two messages typed in a row share one Session instead of racing for it', a
   assert.deepEqual(h.ctx.prompts.map(prompt => prompt.sessionId),
     ['session-created-1', 'session-created-1'], 'both messages arrive in order, in that Session');
   assert.equal(h.store.get('user:alice').sessionId, 'session-created-1');
+  h.stop();
+});
+
+test('an image message is downloaded and submitted to DSH as an image part', async () => {
+  const h = await harness();
+  await h.send('', { msgtype: 'image', imageUrl: 'https://img.example/a.png' });
+  assert.deepEqual(h.client.downloads, [{ url: 'https://img.example/a.png', aesKey: 'k' }]);
+  assert.deepEqual(h.ctx.prompts.at(-1).content, [{
+    type: 'image', mediaType: 'image/png', data: TEST_PNG.toString('base64'), name: 'wecom-image-1.png',
+  }]);
+  assert.match(lastReply(h), /已提交给 DSH.*含 1 张图片/);
+  const logged = h.journal.find('dsh.prompt').at(-1).request;
+  assert.deepEqual(logged.content, [{ type: 'image', mediaType: 'image/png', name: 'wecom-image-1.png', bytes: TEST_PNG.length }],
+    'the journal keeps image metadata instead of the base64 bytes');
+  assert.equal(JSON.stringify(logged).includes(TEST_PNG.toString('base64')), false);
+  h.stop();
+});
+
+test('a mixed message keeps its text and all images; an image message never runs as a command', async () => {
+  const h = await harness();
+  await h.send('', {
+    msgtype: 'mixed',
+    mixed: { msg_item: [
+      { msgtype: 'text', text: { content: '/new' } },
+      { msgtype: 'image', image: { url: 'https://img.example/one.png', aeskey: 'a' } },
+      { msgtype: 'image', image: { url: 'https://img.example/two.png', aeskey: 'b' } },
+    ] },
+  });
+  assert.equal(h.ctx.creates.length, 1, 'only the normal Session creation happened');
+  assert.equal(lastReply(h).includes('已提交给 DSH'), true, 'the text beside an image was prompted, not parsed as /new');
+  assert.deepEqual(h.ctx.prompts.at(-1).content.map(part => part.type), ['text', 'image', 'image']);
+  assert.equal(h.ctx.prompts.at(-1).content[0].text, '/new');
+  assert.deepEqual(h.ctx.prompts.at(-1).content.slice(1).map(part => part.name),
+    ['wecom-image-1.png', 'wecom-image-2.png']);
+  h.stop();
+});
+
+test('an unreadable image is refused before any prompt is submitted', async () => {
+  const h = await harness();
+  h.client.downloadFile = async () => { throw new Error('image URL expired'); };
+  await h.send('', { msgtype: 'image' });
+  assert.match(lastReply(h), /无法提交图片/);
+  assert.match(lastReply(h), /请重发图片/);
+  assert.equal(h.ctx.prompts.length, 0);
+  const failed = h.journal.find('wecom.image.failed').at(-1);
+  assert.equal(failed.level, 'warn');
+  const round = h.journal.find('round.complete').at(-1);
+  assert.equal(round.outcome, 'blocked');
+  assert.equal(round.response.reason, 'image-failed');
+  h.stop();
+});
+
+test('voice and file messages still say only text and images are supported', async () => {
+  const h = await harness();
+  await h.send('', { msgtype: 'file' });
+  assert.match(lastReply(h), /目前只支持文本和图片消息/);
+  assert.equal(h.ctx.prompts.length, 0);
   h.stop();
 });
 
@@ -320,6 +380,44 @@ test('administrators receive notifications for their Workspace scope only', asyn
   assert.deepEqual(await scoped.endTurn('session-created-1', { text: '完成' }), ['alice'],
     'a Workspace outside the admin scope is not fanned out');
   scoped.stop();
+});
+
+test('an administrator who turns off broadcasts stops receiving other Sessions notices', async () => {
+  const h = await harness({ adminUserIds: ['root', 'boss'], adminBroadcastMuted: ['root'] }, {}, {
+    members: [['user', 'root'], ['user', 'alice'], ['user', 'boss']],
+  });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  const chats = await h.endTurn('session-created-1', { text: '别人的结果' });
+  assert.deepEqual(chats, ['alice', 'boss'], 'muted root is excluded, boss is not');
+  assert.deepEqual(sentChats(h), ['alice', 'boss']);
+  assert.equal(h.client.sends.some(send => send.chat === 'root'), false);
+
+  // Turning the broadcast back on reaches the next notice, without a reconnect.
+  h.bridge.updateSettings({ ...h.settings, adminBroadcastMuted: [] });
+  const again = await h.endTurn('session-created-1', { text: '别人的又一条结果' });
+  assert.deepEqual(again, ['alice', 'root', 'boss']);
+  h.stop();
+});
+
+test('a muted administrator still receives their own Session, selected Session and system notices', async () => {
+  const h = await harness({ adminUserIds: ['root'], adminBroadcastMuted: ['root'] }, {
+    workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1'] }],
+  }, { members: [['user', 'root'], ['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('我的问题', { chat: 'root', user: 'root' });
+  const own = await h.endTurn('session-created-1', { text: '我的结果' });
+  assert.ok(own.includes('root'), 'own bound Session is still delivered');
+
+  await h.send('/session s1', { chat: 'root', user: 'root' });
+  const selected = await h.endTurn('s1', { text: '选中的结果' });
+  assert.ok(selected.includes('root'), 'the currently selected Session is still delivered');
+
+  h.bridge.notify('root', '授权成功', 'authorized');
+  await settle();
+  assert.ok(h.client.sends.some(send => send.chat === 'root' && send.body.markdown.content.includes('授权成功')),
+    'system notices are not Session broadcasts');
+  h.stop();
 });
 
 test('only administrators may list or switch Sessions; everyone else stays on their own', async () => {
@@ -1311,6 +1409,34 @@ test('a Workspace list longer than one card is split, and a global index picks t
   h.stop();
 });
 
+test('every split result chunk names its Session and can be quoted to continue', async () => {
+  const id = 'session-9f3a1c7b-2d4e-4a5b-8c6d-0123456789ab';
+  const h = await harness({ adminUserIds: ['root'] }, {
+    sessions: [{
+      sessionId: id, updatedAt: 200, running: false, blank: false, cwd: TEST_WORKSPACE_PATH,
+      projections: { values: { title: '修复登录 Bug' } },
+    }],
+  }, { members: [['user', 'root']] });
+  h.client.emit('authenticated');
+
+  await h.endTurn(id, { text: '一段很长的结果内容。\n'.repeat(700) });
+  const chunks = h.client.sends
+    .filter(send => send.body.msgtype === 'markdown')
+    .map(send => send.body.markdown.content);
+  assert.ok(chunks.length > 1, 'the long result was split');
+  for (const chunk of chunks) {
+    assert.ok(byteLength(chunk) <= 3500);
+    assert.match(chunk, /《修复登录 Bug》/);
+    assert.match(chunk, /会话 #9f3a1c7b/);
+    assert.equal(extractSessionPointer(chunk), 'session-9f3a1c7b', 'every chunk is self-identifying and quotable');
+  }
+
+  await h.send('继续这个会话', { chat: 'root', user: 'root', quote: chunks[0] });
+  assert.equal(h.ctx.prompts.at(-1).sessionId, id, 'quoting the first chunk switches to the same Session');
+  assert.equal(h.journal.find('wecom.quote').at(-1).sessionId, id);
+  h.stop();
+});
+
 test('tool approvals are announced to administrators only', async () => {
   const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'root'], ['user', 'alice']] });
   h.client.emit('authenticated');
@@ -2111,5 +2237,25 @@ test('typed and mixed answers are recorded on the cards too', async () => {
   const dead = h.client.cardUpdates.at(-1).card;
   assert.match(dead.main_title.desc, /1\. 北京；2\. 自己回答：大后天/);
   assert.match(dead.sub_title_text, /1\. 放哪里？\n2\. 什么时候？/, 'both questions are still there');
+  h.stop();
+});
+
+test('a long card fallback reply splits into a passive reply and markdown continuations', async () => {
+  const workspaces = Array.from({ length: 30 }, (_, index) => ({
+    id: `w${index}`, path: `/w/${'x'.repeat(120)}-${index}`, title: `${'标题'.repeat(20)}-${index}`, sessionIds: [],
+  }));
+  const h = await harness({ adminUserIds: ['root'] }, { workspaces }, { members: [] });
+  h.client.replyTemplateCard = async () => { throw new Error('card refused'); };
+  await h.send('/new', { chat: 'root', user: 'root' });
+
+  const first = h.client.replies[0]?.content ?? '';
+  const parts = [first, ...h.client.sends.filter(send => send.body.msgtype === 'markdown').map(send => send.body.markdown.content)];
+  const total = Number(/^（1\/(\d+)）\n/.exec(first)?.[1] ?? 0);
+  assert.ok(total > 1, 'the fallback text exceeded one reply');
+  assert.equal(parts.length, total, 'every chunk was sent');
+  for (const [index, part] of parts.entries()) {
+    assert.ok(part.startsWith(`（${index + 1}/${total}）\n`));
+    assert.ok(byteLength(part) <= MAX_REPLY_BYTES);
+  }
   h.stop();
 });

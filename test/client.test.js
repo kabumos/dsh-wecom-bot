@@ -107,6 +107,7 @@ const STATE = {
   settings: {
     wsUrl: '',
     adminUserIds: [],
+    adminBroadcastMuted: [],
     adminWorkspaces: [],
     answerTimeoutMs: 1800000,
     approvalTimeoutMs: 1800000,
@@ -693,6 +694,29 @@ test('removing an administrator is written immediately too', async () => {
     'the dialog removes the administrator without a second click');
   assert.equal(text(renderer.toJSON()).includes('还没有管理员'), true, 'and the card shows the empty state');
   renderer.unmount();
+});
+
+test('each administrator has a broadcast switch that is on by default and writes immediately', async () => {
+  const harness = mount({ state: withSettings({ adminUserIds: ['alice'] }) });
+  const renderer = await render(harness);
+  const root = renderer.root;
+  const toggle = buttonByLabel(root, '管理员 alice 接收其他会话广播');
+  assert.equal(toggle.props['aria-checked'], true, 'broadcasts are received by default');
+  await act(async () => { toggle.props.onClick(); });
+  await flush();
+  assert.deepEqual(posts(harness).at(-1), [{ op: 'settings.set', patch: { adminBroadcastMuted: ['alice'] } }],
+    'turning it off stores the administrator in the muted list immediately');
+  assert.equal(buttonByLabel(root, '管理员 alice 接收其他会话广播').props['aria-checked'], false);
+  assert.ok(text(renderer.toJSON()).includes('不接收其他会话广播'));
+
+  const muted = mount({ state: withSettings({ adminUserIds: ['alice'], adminBroadcastMuted: ['alice'] }) });
+  const mutedRenderer = await render(muted);
+  assert.equal(buttonByLabel(mutedRenderer.root, '管理员 alice 接收其他会话广播').props['aria-checked'], false);
+  await act(async () => { buttonByLabel(mutedRenderer.root, '管理员 alice 接收其他会话广播').props.onClick(); });
+  await flush();
+  assert.deepEqual(posts(muted).at(-1), [{ op: 'settings.set', patch: { adminBroadcastMuted: [] } }]);
+  renderer.unmount();
+  mutedRenderer.unmount();
 });
 
 const openAdvanced = async root => {

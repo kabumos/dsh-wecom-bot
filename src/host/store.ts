@@ -189,6 +189,7 @@ export function defaultStoreSettings(): StoreSettings {
   return {
     wsUrl: '',
     adminUserIds: [],
+    adminBroadcastMuted: [],
     adminWorkspaces: [],
     answerTimeoutMs: DEFAULT_ANSWER_TIMEOUT_MS,
     approvalTimeoutMs: DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -209,9 +210,13 @@ export function defaultStoreSettings(): StoreSettings {
  */
 export function normalizeStoreSettings(value: unknown): StoreSettings {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const adminUserIds = uniqueIds(asArray(record.adminUserIds));
+  const adminIds = new Set(adminUserIds);
   return {
     wsUrl: text(record.wsUrl),
-    adminUserIds: uniqueIds(asArray(record.adminUserIds)),
+    adminUserIds,
+    // A stale id after an administrator is removed has no meaning.
+    adminBroadcastMuted: uniqueIds(asArray(record.adminBroadcastMuted)).filter(id => adminIds.has(id)),
     adminWorkspaces: uniqueIds(asArray(record.adminWorkspaces)),
     answerTimeoutMs: bounded(
       record.answerTimeoutMs, MIN_ANSWER_TIMEOUT_MS, MAX_ANSWER_TIMEOUT_MS, DEFAULT_ANSWER_TIMEOUT_MS,

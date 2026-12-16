@@ -6,7 +6,7 @@ import type { BridgeSettings } from '../config.js';
 import { bindingKey, bindingKeyFor } from '../store.js';
 import type {
   ApprovalOutcome, ApprovalRequest, HostContext, Logger, QuestionAnswer, QuestionAnswerItem, QuestionRequest,
-  SessionEvent, SessionHandle,
+  PromptContentPart, SessionEvent, SessionHandle,
 } from '../dsh.js';
 import { nullJournal, type Journal } from '../journal.js';
 import { createObservationStore, type ObservationStore } from '../observation.js';
@@ -21,8 +21,9 @@ import type { WorkspaceService } from '../workspaces.js';
 import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, switchSessionForAdmin, type CommandServices, type TargetInfo } from './commands.js';
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
-import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer } from './format.js';
-import { createReplayGuard, parseInbound, type InboundMessage } from './inbound.js';
+import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
+import { createReplayGuard, parseInbound, type InboundImage, type InboundMessage } from './inbound.js';
+import { downloadImages, ImageInputError, type ImageLimits } from './images.js';
 import {
   approvalCard, approvalMemo, approvalSettledCards, closureOutcome, describeAnswers, questionBodyNotice, questionCard, questionCardKind,
   questionMemo, questionSettledCards,
@@ -53,10 +54,10 @@ import { createSelectionStore } from './selection.js';
  * process started.
  */
 
-export type BridgeClient = Pick<WSClient, 'on' | 'connect' | 'disconnect' | 'removeAllListeners' | 'sendMessage' | 'replyStream' | 'replyTemplateCard' | 'updateTemplateCard'>;
+export type BridgeClient = Pick<WSClient, 'on' | 'connect' | 'disconnect' | 'removeAllListeners' | 'sendMessage' | 'replyStream' | 'replyTemplateCard' | 'updateTemplateCard' | 'downloadFile'>;
 
 export interface BridgeDeps {
-  readonly ctx: Pick<HostContext, 'on' | 'sessionController'>;
+  readonly ctx: Pick<HostContext, 'on' | 'sessionController' | 'get'>;
   readonly client: BridgeClient;
   readonly settings: BridgeSettings;
   readonly router: Router;
@@ -124,6 +125,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
   // The bridge reads these on every message, so a settings edit is handed to
   // the running bridge rather than replacing it (see `updateSettings`).
   let settings = deps.settings;
+  /** Muted administrators still get their own bound/selected Sessions. */
+  const broadcastOff = (admin: string) => (settings.adminBroadcastMuted ?? []).includes(admin);
   const policyFor = () => createAccessPolicy(settings, {
     memberOf: message => router.store.get(bindingKeyFor(message))?.groupId,
   });
@@ -141,8 +144,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (notice.interactionNonce && !interactions.isPending(notice.interactionNonce)) return false;
     // Approval recipients are scoped administrators only, never a bound member.
     const scopedAdmin = admin && await directory.permitted(notice.sessionId);
-    if (notice.kind === 'approval' || notice.kind === 'approval-request') return scopedAdmin;
-    return router.forSession(notice.sessionId).some(binding => binding.id === notice.chat) || scopedAdmin;
+    const bound = router.forSession(notice.sessionId).some(binding => binding.id === notice.chat);
+    const selected = admin && selection.get(notice.chat, notice.chat) === notice.sessionId;
+    const broadcasting = scopedAdmin && !broadcastOff(notice.chat);
+    if (notice.kind === 'approval' || notice.kind === 'approval-request') {
+      return scopedAdmin && (!broadcastOff(notice.chat) || bound || selected);
+    }
+    return bound || selected || broadcasting;
   } });
   const replay = createReplayGuard();
   const lifetime = new AbortController();
@@ -213,7 +221,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const chats = new Set<string>();
     for (const binding of router.forSession(sessionId)) chats.add(binding.id);
     if (settings.adminUserIds.length && await directory.permitted(sessionId)) {
-      for (const admin of settings.adminUserIds) chats.add(admin);
+      for (const admin of settings.adminUserIds) {
+        if (!broadcastOff(admin) || selection.get(admin, admin) === sessionId) chats.add(admin);
+      }
     }
     const unique = [...chats];
     if (!unique.length) {
@@ -225,30 +235,55 @@ export function createBridge(deps: BridgeDeps): Bridge {
     return unique;
   }
 
-  function notify(chats: readonly string[], text: string, kind: NoticeKind, sessionId?: string, interactionNonce?: string, card?: TemplateCard, memo?: CardMemo): void {
+  interface NotifyOptions {
+    readonly sessionId?: string;
+    readonly sessionTitle?: string | null;
+    readonly interactionNonce?: string;
+    readonly card?: TemplateCard;
+    readonly memo?: CardMemo;
+  }
+
+  function notify(chats: readonly string[], text: string, kind: NoticeKind, options: NotifyOptions = {}): void {
+    const { sessionId, sessionTitle, interactionNonce, card, memo } = options;
     if (card && memo) chats.forEach((_, index) => cards.remember(index ? `${card.task_id}_${index}` : card.task_id!, memo));
     chats.forEach((chat, index) => outbox.enqueue({
       chat, text, kind, ...(sessionId ? { sessionId } : {}), ...(interactionNonce ? { interactionNonce } : {}),
+      ...(sessionId && sessionTitle !== undefined ? { sessionTitle } : {}),
       // WeCom refuses a task_id it has seen (errcode 42014), so every chat the
       // same request is announced to needs its own; the first keeps the plain one.
       ...(card ? { card: index ? { ...card, task_id: `${card.task_id}_${index}` } : card } : {}),
     }));
   }
 
-  async function reply(message: InboundMessage, round: Round, text: string): Promise<void> {
+  async function reply(message: InboundMessage, round: Round, text: string, fallback = false): Promise<void> {
     if (closed) return;
-    const content = limitBytes(text, MAX_REPLY_BYTES);
+    const [content, ...continuations] = splitMessage(text, MAX_REPLY_BYTES);
     const streamId = `stream_${randomUUID()}`;
-    rounds.reply(round, content);
     const startedAt = Date.now();
     const meta = { roundId: round.id, chatId: message.chat, userId: message.user, reqId: message.reqId };
     try {
       const ack = await client.replyStream(message.frame, streamId, content, true);
-      journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), durationMs: Date.now() - startedAt });
+      rounds.reply(round, content);
+      journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), ...(fallback ? { fallback: 'markdown' } : {}), durationMs: Date.now() - startedAt });
     } catch (error) {
       status.count('failures');
       log.warn('WeCom reply failed');
       journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { streamId, content, finish: true }, error, durationMs: Date.now() - startedAt });
+      return;
+    }
+    for (const part of continuations) {
+      if (closed) return;
+      const chunkStartedAt = Date.now();
+      try {
+        const ack = await client.sendMessage(message.chat, { msgtype: 'markdown', markdown: { content: part } });
+        rounds.reply(round, part);
+        journal.write({ event: 'wecom.reply', ...meta, continuation: true, request: { msgtype: 'markdown', content: part }, response: ackSummary(ack), durationMs: Date.now() - chunkStartedAt });
+      } catch (error) {
+        status.count('failures');
+        log.warn('WeCom reply continuation failed');
+        journal.write({ event: 'wecom.reply', level: 'warn', ...meta, continuation: true, request: { msgtype: 'markdown', content: part }, error, durationMs: Date.now() - chunkStartedAt });
+        return;
+      }
     }
   }
 
@@ -262,8 +297,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (closed) return;
     const content = limitBytes(text, MAX_REPLY_BYTES);
     const [first, ...restCards] = cards;
-    if (!first) { await reply(message, round, content); return; }
-    const streamId = `stream_${randomUUID()}`;
+    if (!first) { await reply(message, round, text); return; }
     const startedAt = Date.now();
     const meta = { roundId: round.id, chatId: message.chat, userId: message.user, reqId: message.reqId };
     try {
@@ -274,19 +308,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
       status.count('failures');
       log.warn('WeCom card reply failed; sending the numbered list instead');
       journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { templateCard: first }, error, durationMs: Date.now() - startedAt });
-      rounds.reply(round, content);
-      try {
-        const ack = await client.replyStream(message.frame, streamId, content, true);
-        journal.write({ event: 'wecom.reply', ...meta, request: { streamId, content, finish: true }, response: ackSummary(ack), fallback: 'markdown', durationMs: Date.now() - startedAt });
-      } catch (again) {
-        status.count('failures');
-        journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { streamId, content, finish: true }, error: again, durationMs: Date.now() - startedAt });
-      }
+      await reply(message, round, text, true);
       return;
     }
     // A list that needs several cards: the reply carried the first, the rest
     // follow as ordinary card messages.
-    for (const card of restCards) notify([message.chat], content, 'admin-card', undefined, undefined, card);
+    for (const card of restCards) notify([message.chat], content, 'admin-card', { card });
   }
 
   const commandServices: CommandServices = {
@@ -316,7 +343,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
     ticket: message => ({ bridge: generation, chat: message.chat, routing: routingGenerations.get(message.chat) ?? 0 }),
   };
 
-  async function submitPrompt(message: InboundMessage, round: Round, content: string): Promise<void> {
+  async function submitPrompt(
+    message: InboundMessage, round: Round, content: string, images: readonly InboundImage[] = [],
+  ): Promise<void> {
     const ticket = generation;
     const target = await routeTarget(message);
     if (stale(ticket)) return;
@@ -340,9 +369,27 @@ export function createBridge(deps: BridgeDeps): Bridge {
     round.sessionId = sessionId;
     round.sessionTitle = info.title;
     if (info.workspace) round.workspace = info.workspace;
+    // Download and validate before the ACK so a bad image never registers a
+    // submitted round. WeCom's image URL is short-lived (five minutes).
+    let imageParts: Extract<PromptContentPart, { readonly type: 'image' }>[] = [];
+    if (images.length) {
+      try {
+        const attachments = ctx.get?.('attachments') as { readonly imageLimits?: ImageLimits } | undefined;
+        imageParts = await downloadImages(client, images, attachments?.imageLimits);
+      } catch (error) {
+        journal.write({
+          event: 'wecom.image.failed', level: 'warn', roundId: round.id,
+          sessionId, chatId: message.chat, userId: message.user, error,
+        });
+        const reason = error instanceof ImageInputError ? `${error.userMessage}\n\n` : '';
+        await reply(message, round, `${title('⚠️', '无法提交图片')}\n\n${reason}请重发图片后再试。`);
+        rounds.complete(round, 'blocked', { response: { reason: 'image-failed' } });
+        return;
+      }
+    }
     // The callback req_id is short-lived: acknowledge before activating the Session.
     await reply(message, round, [
-      `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}`,
+      `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}${imageParts.length ? `（含 ${imageParts.length} 张图片）` : ''}`,
       '> 本轮完成后我会在这里通知你；发送 /cancel 可以停止本轮。',
     ].join('\n'));
     if (stale(ticket) || lifetime.signal.aborted || !policy.evaluate(parts(message)).accepted) {
@@ -354,9 +401,17 @@ export function createBridge(deps: BridgeDeps): Bridge {
       rounds.complete(round, 'interrupted');
       return;
     }
-    const request = {
-      requestId: randomUUID(), sessionId, mode: 'queue' as const,
-      content: [{ type: 'text' as const, text: content }],
+    const promptContent: PromptContentPart[] = [];
+    if (content) promptContent.push({ type: 'text', text: content });
+    promptContent.push(...imageParts);
+    const request = { requestId: randomUUID(), sessionId, mode: 'queue' as const, content: promptContent };
+    // The image bytes are the user's content, not diagnostics: keep them out
+    // of the journal while retaining what kind of image was submitted.
+    const journalRequest = {
+      ...request,
+      content: promptContent.map(part => part.type === 'image'
+        ? { type: 'image', mediaType: part.mediaType, ...(part.name ? { name: part.name } : {}), bytes: Buffer.byteLength(part.data, 'base64') }
+        : part),
     };
     // Register first: the turn may end before prompt() resolves.
     rounds.awaitTurn(round, request.requestId);
@@ -365,13 +420,16 @@ export function createBridge(deps: BridgeDeps): Bridge {
     try {
       const response = await ctx.sessionController.prompt(request, lifetime.signal);
       status.count('prompts');
-      journal.write({ event: 'dsh.prompt', ...meta, request, response, durationMs: Date.now() - startedAt });
+      journal.write({ event: 'dsh.prompt', ...meta, request: journalRequest, response, durationMs: Date.now() - startedAt });
     } catch (error) {
       status.count('failures');
-      journal.write({ event: 'dsh.prompt', level: 'warn', ...meta, request, error, durationMs: Date.now() - startedAt });
+      journal.write({ event: 'dsh.prompt', level: 'warn', ...meta, request: journalRequest, error, durationMs: Date.now() - startedAt });
       rounds.complete(round, 'prompt-failed', { response: { error } });
       if (!stale(ticket)) {
-        outbox.enqueue({ chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed', sessionId, roundIds: [round.id] });
+        outbox.enqueue({
+          chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed',
+          sessionId, sessionTitle: info.title, roundIds: [round.id],
+        });
       }
     }
     // Older Sessions were pinned to wecom-bot-<principal>; refreshing lets
@@ -498,13 +556,15 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // commands and plain messages must never implicitly add anyone to a group.
     const ticket = generation;
     if (stale(ticket)) return;
-    if (message.msgtype !== 'text') {
-      await reply(message, round, `${title('⚠️', '目前只支持文本消息')}\n\n图片、语音、文件暂时无法提交给 DSH。`);
+    const images = Array.isArray(message.images) ? message.images : [];
+    const supported = message.msgtype === 'text' || message.msgtype === 'image' || message.msgtype === 'mixed';
+    if (!supported) {
+      await reply(message, round, `${title('⚠️', '目前只支持文本和图片消息')}\n\n语音、文件暂时无法提交给 DSH。`);
       rounds.complete(round, 'unsupported');
       return;
     }
     const content = message.text?.trim() ?? '';
-    if (!content) {
+    if (!content && images.length === 0) {
       await reply(message, round, `${title('⚠️', '消息内容为空')}\n\n发送文字内容即可继续这个会话。`);
       rounds.complete(round, 'unsupported');
       return;
@@ -516,6 +576,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     await applyQuotedSession(message, round);
     if (stale(ticket)) return;
+    if (images.length > 0) {
+      await submitPrompt(message, round, content, images);
+      return;
+    }
     const command = parseCommand(content);
     // A person who tapped 「自己回答」 is answering with this very message —
     // unless they chose to send a command instead, which drops the intent.
@@ -587,7 +651,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (closed) return [];
     const turn = summary();
     const safe = turn.failure?.code ? { ...turn, failure: { ...turn.failure, code: scrub(turn.failure.code) } } : turn;
-    notify(chats, turnCompleteNotice(safe, info), kind, session.id);
+    notify(chats, turnCompleteNotice(safe, info), kind, { sessionId: session.id, sessionTitle: info.title });
     return chats;
   }
 
@@ -596,7 +660,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const chats = await recipients(sessionId, 'session-error');
     const info = await directory.describe(sessionId);
     if (closed) return [];
-    notify(chats, sessionErrorNotice(sessionId, info.title, info.workspace), 'session-error', sessionId);
+    notify(chats, sessionErrorNotice(sessionId, info.title, info.workspace), 'session-error', { sessionId, sessionTitle: info.title });
     return chats;
   }
 
@@ -612,11 +676,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // WeCom must not claim these, not even with a free-text answer.
     if (request.questions.some(q => q.intent?.kind === 'plan-review' || Boolean(q.detail))) {
       journal.write({ event: 'dsh.question', sessionId, delegated: 'review', questions: request.questions, chats });
-      notify(chats, reviewNotice(sessionId, info.title), 'review', sessionId);
+      notify(chats, reviewNotice(sessionId, info.title), 'review', { sessionId, sessionTitle: info.title });
       return next();
     }
     if (deps.notificationOnly) {
-      notify(chats, reviewNotice(sessionId, info.title), 'review', sessionId);
+      notify(chats, reviewNotice(sessionId, info.title), 'review', { sessionId, sessionTitle: info.title });
       return next();
     }
     const wait = interactions.waitQuestion(sessionId, request.questions, settings.answerTimeoutMs, request.signal, delivery, chats);
@@ -628,10 +692,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // A checkbox or dropdown card cannot hold the whole question (see
     // `questionBodyNotice`): say it in full first, then send the controls.
     if (kind === 'checkbox' || kind === 'dropdowns') {
-      notify(chats, questionBodyNotice(info.title, request.questions), 'question', sessionId, wait.nonce);
+      notify(chats, questionBodyNotice(info.title, request.questions), 'question', { sessionId, sessionTitle: info.title, interactionNonce: wait.nonce });
     }
-    notify(chats, questionNotice(sessionId, info.title, request.questions, wait.nonce, settings.answerTimeoutMs), 'question', sessionId, wait.nonce, card,
-      card ? questionMemo(info.title, request.questions, wait.nonce, Date.now()) : undefined);
+    notify(chats, questionNotice(sessionId, info.title, request.questions, wait.nonce, settings.answerTimeoutMs), 'question', {
+      sessionId, sessionTitle: info.title, interactionNonce: wait.nonce, card,
+      memo: card ? questionMemo(info.title, request.questions, wait.nonce, Date.now()) : undefined,
+    });
     const answer = await wait.result;
     journal.write({ event: 'dsh.question.result', sessionId, nonce: wait.nonce, outcome: answer ? 'answered' : 'fallback', ...(answer ? { answer } : {}) });
     const said = answer ? describeAnswers(request.questions, answer.answers) : '';
@@ -963,7 +1029,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
           tell(stage.text);
         } else {
           for (const card of stage.cards) {
-            notify([event.chatId], stage.text, 'admin-card', undefined, undefined, card);
+            notify([event.chatId], stage.text, 'admin-card', { card });
           }
         }
         await settleCard(frame, event.chatId, meta, adminSettledCards('selected', picked.title, event.taskId));
@@ -1004,7 +1070,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const info = await directory.describe(sessionId);
     const permitted = await directory.permitted(sessionId);
     if (stale(ticket) || request.signal?.aborted) return next();
-    const admins = permitted ? [...settings.adminUserIds] : [];
+    const boundChats = new Set(router.forSession(sessionId).map(binding => binding.id));
+    const admins = permitted
+      ? settings.adminUserIds.filter(admin => !broadcastOff(admin) || boundChats.has(admin) || selection.get(admin, admin) === sessionId)
+      : [];
     if (!admins.length) {
       journal.write({ event: 'dsh.approval', sessionId, toolName: request.toolName, remote: false, chats: [] });
       return next();
@@ -1013,11 +1082,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // Whoever the Session is bound to and is not an administrator cannot approve,
     // but is told what is being asked and that an administrator has been asked.
     const waiting = [...new Set(router.forSession(sessionId).map(binding => binding.id))].filter(chat => !admins.includes(chat));
-    const tellWaiting = (nonce?: string) => notify(waiting, approvalWaitingNotice(info.title, request), 'approval-waiting', sessionId, nonce);
+    const tellWaiting = (nonce?: string) => notify(waiting, approvalWaitingNotice(info.title, request), 'approval-waiting', {
+      sessionId, sessionTitle: info.title, interactionNonce: nonce,
+    });
     if (deps.notificationOnly) {
       journal.write({ event: 'dsh.approval', ...meta, remote: false, chats: admins });
       tellWaiting();
-      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', sessionId);
+      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', { sessionId, sessionTitle: info.title });
       return next();
     }
     const wait = interactions.waitApproval(sessionId, {
@@ -1025,14 +1096,17 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }, settings.approvalTimeoutMs, request.signal, delivery);
     if (!wait) {
       tellWaiting();
-      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', sessionId);
+      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', { sessionId, sessionTitle: info.title });
       return next();
     }
     journal.write({ event: 'dsh.approval', ...meta, remote: true, nonce: wait.nonce, chats: admins, timeoutMs: settings.approvalTimeoutMs });
     // Tied to the nonce: if the request is settled before this is sent, it is dropped.
     tellWaiting(wait.nonce);
-    notify(admins, approvalNotice(sessionId, info.title, request, wait.nonce, settings.approvalTimeoutMs), 'approval-request', sessionId, wait.nonce, approvalCard(info.title, request, wait.nonce, settings.approvalTimeoutMs),
-      approvalMemo(info.title, request, wait.nonce, Date.now()));
+    notify(admins, approvalNotice(sessionId, info.title, request, wait.nonce, settings.approvalTimeoutMs), 'approval-request', {
+      sessionId, sessionTitle: info.title, interactionNonce: wait.nonce,
+      card: approvalCard(info.title, request, wait.nonce, settings.approvalTimeoutMs),
+      memo: approvalMemo(info.title, request, wait.nonce, Date.now()),
+    });
     const outcome = await wait.result;
     journal.write({ event: 'dsh.approval.result', ...meta, nonce: wait.nonce, outcome: outcome ?? 'fallback' });
     if (outcome) {
@@ -1117,16 +1191,21 @@ export function createBridge(deps: BridgeDeps): Bridge {
     updateSettings(next) {
       const adminsChanged = JSON.stringify(settings.adminUserIds) !== JSON.stringify(next.adminUserIds);
       const scopeChanged = JSON.stringify(settings.adminWorkspaces) !== JSON.stringify(next.adminWorkspaces);
-      if (adminsChanged || scopeChanged) {
+      const broadcastChanged = JSON.stringify(settings.adminBroadcastMuted) !== JSON.stringify(next.adminBroadcastMuted);
+      if (adminsChanged || scopeChanged || broadcastChanged) {
         // Invalidate operations still awaiting a catalog read or passive ACK;
         // do not interrupt turns DSH has already accepted or drop the socket.
         generation++;
-        for (const id of settings.adminUserIds) if (!next.adminUserIds.includes(id)) selection.clearChat(id);
       }
       if (adminsChanged || scopeChanged) {
+        for (const id of settings.adminUserIds) if (!next.adminUserIds.includes(id)) selection.clearChat(id);
+      }
+      if (adminsChanged || scopeChanged || broadcastChanged) {
         // An old nonce must not survive an approval-policy change. Questions
         // keep their original deadline; a new wait reads the new timeout.
         for (const pending of interactions.approvals.values()) pending.finish(null);
+      }
+      if (adminsChanged || scopeChanged) {
         // Pending administrator pickers belong to the old scope/administrator
         // list: their cards are retired rather than retried against new powers.
         adminActions.cancelAll();

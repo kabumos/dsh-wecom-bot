@@ -16,9 +16,17 @@ export interface InboundMessage {
   readonly msgtype: string;
   /** Text content of `text` messages (untrimmed). */
   readonly text?: string;
+  /** Image references from `image` or `mixed` messages, in message order. */
+  readonly images?: readonly InboundImage[];
   /** Flattened text of a WeCom "quote" (reply-to) reference, when the
    * sender replied to an earlier message instead of sending a fresh one. */
   readonly quotedText?: string;
+}
+
+/** One downloadable image reference from a WeCom callback. */
+export interface InboundImage {
+  readonly url: string;
+  readonly aeskey?: string;
 }
 
 /** WeCom quotes carry the quoted content, not its id — flatten whatever text
@@ -52,6 +60,22 @@ function stripLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS_RE, '');
 }
 
+function imageRef(image: unknown): InboundImage | undefined {
+  if (!image || typeof image !== 'object') return undefined;
+  const value = image as { url?: unknown; aeskey?: unknown };
+  if (typeof value.url !== 'string' || !value.url) return undefined;
+  try {
+    const parsed = new URL(value.url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  } catch {
+    return undefined;
+  }
+  return {
+    url: value.url,
+    ...(typeof value.aeskey === 'string' && value.aeskey ? { aeskey: value.aeskey } : {}),
+  };
+}
+
 export function parseInbound(frame: WsFrame | undefined, botId: string): InboundMessage | null {
   if (frame?.cmd !== 'aibot_msg_callback' || !validIdentifier(frame.headers?.req_id, 512)) return null;
   const body = frame.body as Record<string, unknown> | undefined;
@@ -62,7 +86,27 @@ export function parseInbound(frame: WsFrame | undefined, botId: string): Inbound
   if (!validIdentifier(user)) return null;
   const chat = body.chattype === 'group' ? body.chatid : user;
   if (!validIdentifier(chat)) return null;
-  const rawText = body.msgtype === 'text' ? (body.text as { content?: unknown } | undefined)?.content : undefined;
+  let rawText: unknown;
+  const images: InboundImage[] = [];
+  if (body.msgtype === 'text') {
+    rawText = (body.text as { content?: unknown } | undefined)?.content;
+  } else if (body.msgtype === 'image') {
+    const ref = imageRef(body.image);
+    if (ref) images.push(ref);
+  } else if (body.msgtype === 'mixed') {
+    const items = (body.mixed as { msg_item?: unknown } | undefined)?.msg_item;
+    const texts: string[] = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const entry = item as { msgtype?: unknown; text?: { content?: unknown }; image?: unknown } | null;
+      if (entry?.msgtype === 'text' && typeof entry.text?.content === 'string') {
+        texts.push(entry.text.content);
+      } else if (entry?.msgtype === 'image') {
+        const ref = imageRef(entry.image);
+        if (ref) images.push(ref);
+      }
+    }
+    if (texts.length) rawText = texts.join('\n');
+  }
   const text = typeof rawText === 'string' && body.chattype === 'group' ? stripLeadingMentions(rawText) : rawText;
   const quotedText = flattenQuote(body.quote);
   return {
@@ -74,6 +118,7 @@ export function parseInbound(frame: WsFrame | undefined, botId: string): Inbound
     chatType: body.chattype,
     msgtype: body.msgtype,
     ...(typeof text === 'string' ? { text } : {}),
+    ...(images.length ? { images } : {}),
     ...(quotedText !== undefined ? { quotedText } : {}),
   };
 }
