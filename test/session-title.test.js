@@ -43,10 +43,20 @@ test('a legacy pinned title is refreshed through the live Session', async () => 
   assert.equal(records[0].outcome, 'refreshed');
 });
 
+test('a legacy title behind a session marker emoji is refreshed too', async () => {
+  const { titler, records, refreshes } = fixture({
+    snapshot: { title: '📝 wecom-bot-alice', source: { kind: 'user' } },
+  });
+  await titler.refreshLegacy('session-1');
+  assert.deepEqual(refreshes, [live]);
+  assert.equal(records[0].outcome, 'refreshed');
+});
+
 test('automatic or non-legacy titles are left alone', async () => {
   for (const snapshot of [
     { title: '修复登录问题', source: { kind: 'provider' } },
     { title: '手动标题', source: { kind: 'user' } },
+    { title: '📝 手动标题', source: { kind: 'user' } },
   ]) {
     const { titler, records, refreshes } = fixture({ snapshot });
     await titler.refreshLegacy('session-1');
