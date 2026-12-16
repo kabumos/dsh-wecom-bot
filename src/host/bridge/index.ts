@@ -6,7 +6,7 @@ import type { BridgeSettings } from '../config.js';
 import { bindingKey, bindingKeyFor } from '../store.js';
 import type {
   ApprovalOutcome, ApprovalRequest, HostContext, Logger, QuestionAnswer, QuestionAnswerItem, QuestionRequest,
-  SessionEvent, SessionHandle,
+  PromptContentPart, SessionEvent, SessionHandle,
 } from '../dsh.js';
 import { nullJournal, type Journal } from '../journal.js';
 import { createObservationStore, type ObservationStore } from '../observation.js';
@@ -22,7 +22,8 @@ import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, 
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
 import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
-import { createReplayGuard, parseInbound, type InboundMessage } from './inbound.js';
+import { createReplayGuard, parseInbound, type InboundImage, type InboundMessage } from './inbound.js';
+import { downloadImages, ImageInputError, type ImageLimits } from './images.js';
 import {
   approvalCard, approvalMemo, approvalSettledCards, closureOutcome, describeAnswers, questionBodyNotice, questionCard, questionCardKind,
   questionMemo, questionSettledCards,
@@ -53,10 +54,10 @@ import { createSelectionStore } from './selection.js';
  * process started.
  */
 
-export type BridgeClient = Pick<WSClient, 'on' | 'connect' | 'disconnect' | 'removeAllListeners' | 'sendMessage' | 'replyStream' | 'replyTemplateCard' | 'updateTemplateCard'>;
+export type BridgeClient = Pick<WSClient, 'on' | 'connect' | 'disconnect' | 'removeAllListeners' | 'sendMessage' | 'replyStream' | 'replyTemplateCard' | 'updateTemplateCard' | 'downloadFile'>;
 
 export interface BridgeDeps {
-  readonly ctx: Pick<HostContext, 'on' | 'sessionController'>;
+  readonly ctx: Pick<HostContext, 'on' | 'sessionController' | 'get'>;
   readonly client: BridgeClient;
   readonly settings: BridgeSettings;
   readonly router: Router;
@@ -332,7 +333,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
     ticket: message => ({ bridge: generation, chat: message.chat, routing: routingGenerations.get(message.chat) ?? 0 }),
   };
 
-  async function submitPrompt(message: InboundMessage, round: Round, content: string): Promise<void> {
+  async function submitPrompt(
+    message: InboundMessage, round: Round, content: string, images: readonly InboundImage[] = [],
+  ): Promise<void> {
     const ticket = generation;
     const target = await routeTarget(message);
     if (stale(ticket)) return;
@@ -356,9 +359,27 @@ export function createBridge(deps: BridgeDeps): Bridge {
     round.sessionId = sessionId;
     round.sessionTitle = info.title;
     if (info.workspace) round.workspace = info.workspace;
+    // Download and validate before the ACK so a bad image never registers a
+    // submitted round. WeCom's image URL is short-lived (five minutes).
+    let imageParts: Extract<PromptContentPart, { readonly type: 'image' }>[] = [];
+    if (images.length) {
+      try {
+        const attachments = ctx.get?.('attachments') as { readonly imageLimits?: ImageLimits } | undefined;
+        imageParts = await downloadImages(client, images, attachments?.imageLimits);
+      } catch (error) {
+        journal.write({
+          event: 'wecom.image.failed', level: 'warn', roundId: round.id,
+          sessionId, chatId: message.chat, userId: message.user, error,
+        });
+        const reason = error instanceof ImageInputError ? `${error.userMessage}\n\n` : '';
+        await reply(message, round, `${title('⚠️', '无法提交图片')}\n\n${reason}请重发图片后再试。`);
+        rounds.complete(round, 'blocked', { response: { reason: 'image-failed' } });
+        return;
+      }
+    }
     // The callback req_id is short-lived: acknowledge before activating the Session.
     await reply(message, round, [
-      `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}`,
+      `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}${imageParts.length ? `（含 ${imageParts.length} 张图片）` : ''}`,
       '> 本轮完成后我会在这里通知你；发送 /cancel 可以停止本轮。',
     ].join('\n'));
     if (stale(ticket) || lifetime.signal.aborted || !policy.evaluate(parts(message)).accepted) {
@@ -370,9 +391,17 @@ export function createBridge(deps: BridgeDeps): Bridge {
       rounds.complete(round, 'interrupted');
       return;
     }
-    const request = {
-      requestId: randomUUID(), sessionId, mode: 'queue' as const,
-      content: [{ type: 'text' as const, text: content }],
+    const promptContent: PromptContentPart[] = [];
+    if (content) promptContent.push({ type: 'text', text: content });
+    promptContent.push(...imageParts);
+    const request = { requestId: randomUUID(), sessionId, mode: 'queue' as const, content: promptContent };
+    // The image bytes are the user's content, not diagnostics: keep them out
+    // of the journal while retaining what kind of image was submitted.
+    const journalRequest = {
+      ...request,
+      content: promptContent.map(part => part.type === 'image'
+        ? { type: 'image', mediaType: part.mediaType, ...(part.name ? { name: part.name } : {}), bytes: Buffer.byteLength(part.data, 'base64') }
+        : part),
     };
     // Register first: the turn may end before prompt() resolves.
     rounds.awaitTurn(round, request.requestId);
@@ -381,10 +410,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     try {
       const response = await ctx.sessionController.prompt(request, lifetime.signal);
       status.count('prompts');
-      journal.write({ event: 'dsh.prompt', ...meta, request, response, durationMs: Date.now() - startedAt });
+      journal.write({ event: 'dsh.prompt', ...meta, request: journalRequest, response, durationMs: Date.now() - startedAt });
     } catch (error) {
       status.count('failures');
-      journal.write({ event: 'dsh.prompt', level: 'warn', ...meta, request, error, durationMs: Date.now() - startedAt });
+      journal.write({ event: 'dsh.prompt', level: 'warn', ...meta, request: journalRequest, error, durationMs: Date.now() - startedAt });
       rounds.complete(round, 'prompt-failed', { response: { error } });
       if (!stale(ticket)) {
         outbox.enqueue({ chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed', sessionId, roundIds: [round.id] });
@@ -514,13 +543,15 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // commands and plain messages must never implicitly add anyone to a group.
     const ticket = generation;
     if (stale(ticket)) return;
-    if (message.msgtype !== 'text') {
-      await reply(message, round, `${title('⚠️', '目前只支持文本消息')}\n\n图片、语音、文件暂时无法提交给 DSH。`);
+    const images = Array.isArray(message.images) ? message.images : [];
+    const supported = message.msgtype === 'text' || message.msgtype === 'image' || message.msgtype === 'mixed';
+    if (!supported) {
+      await reply(message, round, `${title('⚠️', '目前只支持文本和图片消息')}\n\n语音、文件暂时无法提交给 DSH。`);
       rounds.complete(round, 'unsupported');
       return;
     }
     const content = message.text?.trim() ?? '';
-    if (!content) {
+    if (!content && images.length === 0) {
       await reply(message, round, `${title('⚠️', '消息内容为空')}\n\n发送文字内容即可继续这个会话。`);
       rounds.complete(round, 'unsupported');
       return;
@@ -532,6 +563,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     await applyQuotedSession(message, round);
     if (stale(ticket)) return;
+    if (images.length > 0) {
+      await submitPrompt(message, round, content, images);
+      return;
+    }
     const command = parseCommand(content);
     // A person who tapped 「自己回答」 is answering with this very message —
     // unless they chose to send a command instead, which drops the intent.

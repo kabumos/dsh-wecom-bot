@@ -22,6 +22,9 @@ import {
 } from './helpers.js';
 
 const silent = { warn() {}, error() {}, info() {} };
+const TEST_PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16),
+]);
 
 /**
  * The whole Host stack below the socket: store → router → provisioner → bridge.
@@ -152,6 +155,63 @@ test('two messages typed in a row share one Session instead of racing for it', a
   assert.deepEqual(h.ctx.prompts.map(prompt => prompt.sessionId),
     ['session-created-1', 'session-created-1'], 'both messages arrive in order, in that Session');
   assert.equal(h.store.get('user:alice').sessionId, 'session-created-1');
+  h.stop();
+});
+
+test('an image message is downloaded and submitted to DSH as an image part', async () => {
+  const h = await harness();
+  await h.send('', { msgtype: 'image', imageUrl: 'https://img.example/a.png' });
+  assert.deepEqual(h.client.downloads, [{ url: 'https://img.example/a.png', aesKey: 'k' }]);
+  assert.deepEqual(h.ctx.prompts.at(-1).content, [{
+    type: 'image', mediaType: 'image/png', data: TEST_PNG.toString('base64'), name: 'wecom-image-1.png',
+  }]);
+  assert.match(lastReply(h), /已提交给 DSH.*含 1 张图片/);
+  const logged = h.journal.find('dsh.prompt').at(-1).request;
+  assert.deepEqual(logged.content, [{ type: 'image', mediaType: 'image/png', name: 'wecom-image-1.png', bytes: TEST_PNG.length }],
+    'the journal keeps image metadata instead of the base64 bytes');
+  assert.equal(JSON.stringify(logged).includes(TEST_PNG.toString('base64')), false);
+  h.stop();
+});
+
+test('a mixed message keeps its text and all images; an image message never runs as a command', async () => {
+  const h = await harness();
+  await h.send('', {
+    msgtype: 'mixed',
+    mixed: { msg_item: [
+      { msgtype: 'text', text: { content: '/new' } },
+      { msgtype: 'image', image: { url: 'https://img.example/one.png', aeskey: 'a' } },
+      { msgtype: 'image', image: { url: 'https://img.example/two.png', aeskey: 'b' } },
+    ] },
+  });
+  assert.equal(h.ctx.creates.length, 1, 'only the normal Session creation happened');
+  assert.equal(lastReply(h).includes('已提交给 DSH'), true, 'the text beside an image was prompted, not parsed as /new');
+  assert.deepEqual(h.ctx.prompts.at(-1).content.map(part => part.type), ['text', 'image', 'image']);
+  assert.equal(h.ctx.prompts.at(-1).content[0].text, '/new');
+  assert.deepEqual(h.ctx.prompts.at(-1).content.slice(1).map(part => part.name),
+    ['wecom-image-1.png', 'wecom-image-2.png']);
+  h.stop();
+});
+
+test('an unreadable image is refused before any prompt is submitted', async () => {
+  const h = await harness();
+  h.client.downloadFile = async () => { throw new Error('image URL expired'); };
+  await h.send('', { msgtype: 'image' });
+  assert.match(lastReply(h), /无法提交图片/);
+  assert.match(lastReply(h), /请重发图片/);
+  assert.equal(h.ctx.prompts.length, 0);
+  const failed = h.journal.find('wecom.image.failed').at(-1);
+  assert.equal(failed.level, 'warn');
+  const round = h.journal.find('round.complete').at(-1);
+  assert.equal(round.outcome, 'blocked');
+  assert.equal(round.response.reason, 'image-failed');
+  h.stop();
+});
+
+test('voice and file messages still say only text and images are supported', async () => {
+  const h = await harness();
+  await h.send('', { msgtype: 'file' });
+  assert.match(lastReply(h), /目前只支持文本和图片消息/);
+  assert.equal(h.ctx.prompts.length, 0);
   h.stop();
 });
 
