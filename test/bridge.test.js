@@ -1409,6 +1409,34 @@ test('a Workspace list longer than one card is split, and a global index picks t
   h.stop();
 });
 
+test('every split result chunk names its Session and can be quoted to continue', async () => {
+  const id = 'session-9f3a1c7b-2d4e-4a5b-8c6d-0123456789ab';
+  const h = await harness({ adminUserIds: ['root'] }, {
+    sessions: [{
+      sessionId: id, updatedAt: 200, running: false, blank: false, cwd: TEST_WORKSPACE_PATH,
+      projections: { values: { title: '修复登录 Bug' } },
+    }],
+  }, { members: [['user', 'root']] });
+  h.client.emit('authenticated');
+
+  await h.endTurn(id, { text: '一段很长的结果内容。\n'.repeat(700) });
+  const chunks = h.client.sends
+    .filter(send => send.body.msgtype === 'markdown')
+    .map(send => send.body.markdown.content);
+  assert.ok(chunks.length > 1, 'the long result was split');
+  for (const chunk of chunks) {
+    assert.ok(byteLength(chunk) <= 3500);
+    assert.match(chunk, /《修复登录 Bug》/);
+    assert.match(chunk, /会话 #9f3a1c7b/);
+    assert.equal(extractSessionPointer(chunk), 'session-9f3a1c7b', 'every chunk is self-identifying and quotable');
+  }
+
+  await h.send('继续这个会话', { chat: 'root', user: 'root', quote: chunks[0] });
+  assert.equal(h.ctx.prompts.at(-1).sessionId, id, 'quoting the first chunk switches to the same Session');
+  assert.equal(h.journal.find('wecom.quote').at(-1).sessionId, id);
+  h.stop();
+});
+
 test('tool approvals are announced to administrators only', async () => {
   const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'root'], ['user', 'alice']] });
   h.client.emit('authenticated');

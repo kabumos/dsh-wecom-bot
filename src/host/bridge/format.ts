@@ -142,11 +142,20 @@ export function shortId(id: string): string {
   return `${prefix}${rest.length > 10 ? `${rest.slice(0, 10)}…` : rest}`;
 }
 
+/** Short display code derived from the Session UUID: the first characters of
+ * the suffix after the shared `session-` marker. DSH creates Session ids as
+ * `session-<UUID>`, so this is the first 8 hex digits — like a short Git hash. */
+export function sessionCode(id: string, visibleChars = 8): string {
+  const { rest } = splitSessionId(id);
+  return rest.slice(0, visibleChars);
+}
+
 /** A plain (no ellipsis) Session id prefix long enough to resolve uniquely
  * through {@link SessionDirectory.resolve} (≥ 6 chars past a shared marker) —
  * safe to paste after `/session`, and what {@link extractSessionPointer} looks
- * for inside a WeCom "quote" (reply-to) reference. */
-export function sessionToken(id: string, visibleChars = 12): string {
+ * for inside a WeCom "quote" (reply-to) reference. The default stays short
+ * and is the same prefix shown as the 8-character {@link sessionCode}. */
+export function sessionToken(id: string, visibleChars = 8): string {
   const { prefix, rest } = splitSessionId(id);
   return `${prefix}${rest.slice(0, visibleChars)}`;
 }

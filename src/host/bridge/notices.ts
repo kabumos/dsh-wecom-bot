@@ -7,7 +7,7 @@ import type { WorkspaceOption } from '../../shared/protocol.js';
 import { ADMIN_CARD_TTL_MS, PICKER_BUTTON_LIMIT, PICKER_LIST_LIMIT, PICKER_PAGE_SIZE, pickerPages, type AdminCardOutcome } from './admin-actions.js';
 import { APPROVE_BUTTON, DENY_BUTTON, CHECKBOX_KEY, CANCEL_BUTTON, MAX_CARD_BUTTONS, MAX_CHECKBOX_OPTIONS, MAX_SELECT_OPTIONS, MAX_SELECT_QUESTIONS, OTHER_ID, PLACEHOLDER_OPTION, SETTLED_BUTTON, SUBMIT_BUTTON, adminTaskId, approvalTaskId, optionButton, questionKey, questionTaskId } from './cards.js';
 import {
-  byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, oneLine, sessionToken, shortId,
+  byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, oneLine, sessionCode, sessionToken, shortId,
 } from './format.js';
 
 /**
@@ -98,6 +98,17 @@ export function sessionRef(title: string | null | undefined, sessionId: string):
  */
 export function quotePointer(sessionId: string): string {
   return `> 引用（回复）这条消息，之后直接发消息即可继续这个会话（定位码 ${sessionToken(sessionId)}）。`;
+}
+
+/**
+ * Footer attached to every outgoing chunk of a per-Session notice. Repeating
+ * the title and the short Git-style Session code keeps each split reply
+ * self-identifying, and the locator code lets any chunk be quoted to continue
+ * the Session. The title is untrusted Session text and goes through {@link sessionLabel}.
+ */
+export function sessionNoticeFooter(sessionId: string, title?: string | null): string {
+  const label = title?.trim() ? `${sessionLabel(title)} · ` : '';
+  return `> ${label}会话 #${sessionCode(sessionId)} · 引用本条续聊（定位码 ${sessionToken(sessionId)}）`;
 }
 
 export const HELP_TEXT = [

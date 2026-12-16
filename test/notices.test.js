@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byteLength, extractSessionPointer, MAX_NOTICE_BYTES, MAX_REPLY_BYTES } from '../dist/host/bridge/format.js';
+import { byteLength, extractSessionPointer, MAX_NOTICE_BYTES, MAX_REPLY_BYTES, sessionCode } from '../dist/host/bridge/format.js';
 import {
   adminGrantedNotice, adminOnlyText, adminPrivateOnlyText, adminSelectionHintText, adminSettledCards, adminUnassignedText,
   approvalNotice, approvalWaitingNotice, authorizedNotice, compactedText, currentSessionText,
   deleteWarningText, deletedText, groupAssignedNotice, groupSessionRefusalText, HELP_TEXT, newSessionText,
   nothingToCompactText, pickerSummaryText, promptFailedNotice, questionNotice, quotePointer, retiredCommandText, reviewNotice,
   sessionPickerCard, sessionPickerText, sessionSwitchedText, questionAccessRefusalText, routingChangedText,
-  turnCompleteNotice, unauthorizedText, workspacePickerCard, workspacePickerText,
+  sessionNoticeFooter, turnCompleteNotice, unauthorizedText, workspacePickerCard, workspacePickerText,
 } from '../dist/host/bridge/notices.js';
 
 /**
@@ -123,10 +123,20 @@ test('a locator is the only pointer the quote parser can pick up', () => {
   assert.equal(extractSessionPointer(groupSessionRefusalText('delete')), undefined);
   assert.doesNotMatch(HELP_TEXT, /\/use/);
   assert.match(HELP_TEXT, /定位码/);
-  assert.equal(extractSessionPointer(quotePointer('session-9f3a1c7b2d4e')), 'session-9f3a1c7b2d4e');
-  assert.equal(extractSessionPointer(quotePointer('session-abcdefghijklmnop')), 'session-abcdefghijkl');
+  assert.equal(extractSessionPointer(quotePointer('session-9f3a1c7b2d4e')), 'session-9f3a1c7b');
+  assert.equal(extractSessionPointer(quotePointer('session-abcdefghijklmnop')), 'session-abcdefgh');
   // Notices sent before the rename keep working when quoted across an upgrade.
   assert.equal(extractSessionPointer('> 引用这条消息，或发送 /use session-9f3a1c7b2d4e，可直接定位到该会话。'), 'session-9f3a1c7b2d4e');
+});
+
+test('a short Git-style code and a quoteable footer identify every Session chunk', () => {
+  const id = 'session-9f3a1c7b-2d4e-4a5b-8c6d-0123456789ab';
+  assert.equal(sessionCode(id), '9f3a1c7b');
+  const footer = sessionNoticeFooter(id, '修复登录 *Bug*');
+  assert.match(footer, /《修复登录 ＊Bug＊》/);
+  assert.match(footer, /会话 #9f3a1c7b/);
+  assert.equal(extractSessionPointer(footer), 'session-9f3a1c7b');
+  assert.equal(sessionNoticeFooter(id), `> 会话 #9f3a1c7b · 引用本条续聊（定位码 session-9f3a1c7b）`);
 });
 
 test('the session list numbers rows across Workspaces and marks the current one', () => {

@@ -2,7 +2,8 @@ import type { TemplateCard, WSClient } from '@wecom/aibot-node-sdk';
 import type { Logger } from '../dsh.js';
 import type { Journal } from '../journal.js';
 import type { StatusTracker } from '../status.js';
-import { limitBytes, MAX_NOTICE_BYTES, splitMessage } from './format.js';
+import { byteLength, limitBytes, MAX_NOTICE_BYTES, splitMessage } from './format.js';
+import { sessionNoticeFooter } from './notices.js';
 
 /**
  * Proactive WeCom messages (`sendMessage`). Messages wait while the socket
@@ -27,6 +28,8 @@ export interface Notice {
   readonly text: string;
   readonly kind: NoticeKind;
   readonly sessionId?: string;
+  /** Session title shown beside the short code on every outgoing chunk. */
+  readonly sessionTitle?: string | null;
   /** An actionable notice may not outlive this exact pending interaction. */
   readonly interactionNonce?: string;
   /** Sent instead of {@link text} when the client can show a card (approval buttons). */
@@ -68,6 +71,12 @@ export function createOutbox(options: {
   let online = false;
   let sending = false;
   let closed = false;
+
+  /** The builders already end notices with a quote hint; replacing it here
+   * keeps one footer per chunk instead of duplicating the pointer on the last. */
+  function withoutTrailingQuotePointer(text: string): string {
+    return text.replace(/\n*> 引用（回复）这条消息，之后直接发消息即可继续这个会话（定位码 [\w-]+）。\s*$/, '');
+  }
 
   async function drain(): Promise<void> {
     if (sending || !online || closed) return;
@@ -126,12 +135,17 @@ export function createOutbox(options: {
   return {
     enqueue(notice) {
       if (closed) return;
+      const footer = notice.sessionId ? sessionNoticeFooter(notice.sessionId, notice.sessionTitle) : '';
+      const body = footer ? withoutTrailingQuotePointer(notice.text) : notice.text;
+      // Leave room for the footer in every chunk. A card stays one message; its
+      // text remains only the fallback body.
+      const budget = footer ? Math.max(128, MAX_NOTICE_BYTES - byteLength(footer) - 2) : MAX_NOTICE_BYTES;
       // A card is one indivisible message with its own fallback text; a
       // plain notice is split so long assistant replies are not truncated.
       const parts = notice.card
-        ? [limitBytes(notice.text, MAX_NOTICE_BYTES)]
-        : splitMessage(notice.text, MAX_NOTICE_BYTES);
-      for (const text of parts) {
+        ? [limitBytes(body, budget)]
+        : splitMessage(body, budget);
+      for (const text of parts.map(part => footer ? `${part}\n\n${footer}` : part)) {
         if (closed) return;
         if (queue.length >= maxQueue) {
           const dropped = queue.shift()!;

@@ -235,10 +235,20 @@ export function createBridge(deps: BridgeDeps): Bridge {
     return unique;
   }
 
-  function notify(chats: readonly string[], text: string, kind: NoticeKind, sessionId?: string, interactionNonce?: string, card?: TemplateCard, memo?: CardMemo): void {
+  interface NotifyOptions {
+    readonly sessionId?: string;
+    readonly sessionTitle?: string | null;
+    readonly interactionNonce?: string;
+    readonly card?: TemplateCard;
+    readonly memo?: CardMemo;
+  }
+
+  function notify(chats: readonly string[], text: string, kind: NoticeKind, options: NotifyOptions = {}): void {
+    const { sessionId, sessionTitle, interactionNonce, card, memo } = options;
     if (card && memo) chats.forEach((_, index) => cards.remember(index ? `${card.task_id}_${index}` : card.task_id!, memo));
     chats.forEach((chat, index) => outbox.enqueue({
       chat, text, kind, ...(sessionId ? { sessionId } : {}), ...(interactionNonce ? { interactionNonce } : {}),
+      ...(sessionId && sessionTitle !== undefined ? { sessionTitle } : {}),
       // WeCom refuses a task_id it has seen (errcode 42014), so every chat the
       // same request is announced to needs its own; the first keeps the plain one.
       ...(card ? { card: index ? { ...card, task_id: `${card.task_id}_${index}` } : card } : {}),
@@ -303,7 +313,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     // A list that needs several cards: the reply carried the first, the rest
     // follow as ordinary card messages.
-    for (const card of restCards) notify([message.chat], content, 'admin-card', undefined, undefined, card);
+    for (const card of restCards) notify([message.chat], content, 'admin-card', { card });
   }
 
   const commandServices: CommandServices = {
@@ -416,7 +426,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
       journal.write({ event: 'dsh.prompt', level: 'warn', ...meta, request: journalRequest, error, durationMs: Date.now() - startedAt });
       rounds.complete(round, 'prompt-failed', { response: { error } });
       if (!stale(ticket)) {
-        outbox.enqueue({ chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed', sessionId, roundIds: [round.id] });
+        outbox.enqueue({
+          chat: message.chat, text: promptFailedNotice(sessionId, info.title), kind: 'prompt-failed',
+          sessionId, sessionTitle: info.title, roundIds: [round.id],
+        });
       }
     }
     // Older Sessions were pinned to wecom-bot-<principal>; refreshing lets
@@ -638,7 +651,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (closed) return [];
     const turn = summary();
     const safe = turn.failure?.code ? { ...turn, failure: { ...turn.failure, code: scrub(turn.failure.code) } } : turn;
-    notify(chats, turnCompleteNotice(safe, info), kind, session.id);
+    notify(chats, turnCompleteNotice(safe, info), kind, { sessionId: session.id, sessionTitle: info.title });
     return chats;
   }
 
@@ -647,7 +660,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const chats = await recipients(sessionId, 'session-error');
     const info = await directory.describe(sessionId);
     if (closed) return [];
-    notify(chats, sessionErrorNotice(sessionId, info.title, info.workspace), 'session-error', sessionId);
+    notify(chats, sessionErrorNotice(sessionId, info.title, info.workspace), 'session-error', { sessionId, sessionTitle: info.title });
     return chats;
   }
 
@@ -663,11 +676,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // WeCom must not claim these, not even with a free-text answer.
     if (request.questions.some(q => q.intent?.kind === 'plan-review' || Boolean(q.detail))) {
       journal.write({ event: 'dsh.question', sessionId, delegated: 'review', questions: request.questions, chats });
-      notify(chats, reviewNotice(sessionId, info.title), 'review', sessionId);
+      notify(chats, reviewNotice(sessionId, info.title), 'review', { sessionId, sessionTitle: info.title });
       return next();
     }
     if (deps.notificationOnly) {
-      notify(chats, reviewNotice(sessionId, info.title), 'review', sessionId);
+      notify(chats, reviewNotice(sessionId, info.title), 'review', { sessionId, sessionTitle: info.title });
       return next();
     }
     const wait = interactions.waitQuestion(sessionId, request.questions, settings.answerTimeoutMs, request.signal, delivery, chats);
@@ -679,10 +692,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // A checkbox or dropdown card cannot hold the whole question (see
     // `questionBodyNotice`): say it in full first, then send the controls.
     if (kind === 'checkbox' || kind === 'dropdowns') {
-      notify(chats, questionBodyNotice(info.title, request.questions), 'question', sessionId, wait.nonce);
+      notify(chats, questionBodyNotice(info.title, request.questions), 'question', { sessionId, sessionTitle: info.title, interactionNonce: wait.nonce });
     }
-    notify(chats, questionNotice(sessionId, info.title, request.questions, wait.nonce, settings.answerTimeoutMs), 'question', sessionId, wait.nonce, card,
-      card ? questionMemo(info.title, request.questions, wait.nonce, Date.now()) : undefined);
+    notify(chats, questionNotice(sessionId, info.title, request.questions, wait.nonce, settings.answerTimeoutMs), 'question', {
+      sessionId, sessionTitle: info.title, interactionNonce: wait.nonce, card,
+      memo: card ? questionMemo(info.title, request.questions, wait.nonce, Date.now()) : undefined,
+    });
     const answer = await wait.result;
     journal.write({ event: 'dsh.question.result', sessionId, nonce: wait.nonce, outcome: answer ? 'answered' : 'fallback', ...(answer ? { answer } : {}) });
     const said = answer ? describeAnswers(request.questions, answer.answers) : '';
@@ -1014,7 +1029,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
           tell(stage.text);
         } else {
           for (const card of stage.cards) {
-            notify([event.chatId], stage.text, 'admin-card', undefined, undefined, card);
+            notify([event.chatId], stage.text, 'admin-card', { card });
           }
         }
         await settleCard(frame, event.chatId, meta, adminSettledCards('selected', picked.title, event.taskId));
@@ -1067,11 +1082,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // Whoever the Session is bound to and is not an administrator cannot approve,
     // but is told what is being asked and that an administrator has been asked.
     const waiting = [...new Set(router.forSession(sessionId).map(binding => binding.id))].filter(chat => !admins.includes(chat));
-    const tellWaiting = (nonce?: string) => notify(waiting, approvalWaitingNotice(info.title, request), 'approval-waiting', sessionId, nonce);
+    const tellWaiting = (nonce?: string) => notify(waiting, approvalWaitingNotice(info.title, request), 'approval-waiting', {
+      sessionId, sessionTitle: info.title, interactionNonce: nonce,
+    });
     if (deps.notificationOnly) {
       journal.write({ event: 'dsh.approval', ...meta, remote: false, chats: admins });
       tellWaiting();
-      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', sessionId);
+      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', { sessionId, sessionTitle: info.title });
       return next();
     }
     const wait = interactions.waitApproval(sessionId, {
@@ -1079,14 +1096,17 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }, settings.approvalTimeoutMs, request.signal, delivery);
     if (!wait) {
       tellWaiting();
-      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', sessionId);
+      notify(admins, approvalNotice(sessionId, info.title, request), 'approval', { sessionId, sessionTitle: info.title });
       return next();
     }
     journal.write({ event: 'dsh.approval', ...meta, remote: true, nonce: wait.nonce, chats: admins, timeoutMs: settings.approvalTimeoutMs });
     // Tied to the nonce: if the request is settled before this is sent, it is dropped.
     tellWaiting(wait.nonce);
-    notify(admins, approvalNotice(sessionId, info.title, request, wait.nonce, settings.approvalTimeoutMs), 'approval-request', sessionId, wait.nonce, approvalCard(info.title, request, wait.nonce, settings.approvalTimeoutMs),
-      approvalMemo(info.title, request, wait.nonce, Date.now()));
+    notify(admins, approvalNotice(sessionId, info.title, request, wait.nonce, settings.approvalTimeoutMs), 'approval-request', {
+      sessionId, sessionTitle: info.title, interactionNonce: wait.nonce,
+      card: approvalCard(info.title, request, wait.nonce, settings.approvalTimeoutMs),
+      memo: approvalMemo(info.title, request, wait.nonce, Date.now()),
+    });
     const outcome = await wait.result;
     journal.write({ event: 'dsh.approval.result', ...meta, nonce: wait.nonce, outcome: outcome ?? 'fallback' });
     if (outcome) {
