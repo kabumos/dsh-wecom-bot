@@ -82,8 +82,20 @@ export interface PromptRequest {
   readonly requestId: string;
   readonly sessionId: string;
   readonly mode: 'queue';
-  readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+  readonly content: readonly PromptContentPart[];
 }
+
+/** The image formats DSH's attachment path accepts. */
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+export type PromptContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+    readonly type: 'image';
+    readonly mediaType: ImageMediaType;
+    readonly data: string;
+    readonly name?: string;
+  };
 
 /** One row of `sessionController.list`; every field but the id may be absent. */
 export interface SessionSummary {

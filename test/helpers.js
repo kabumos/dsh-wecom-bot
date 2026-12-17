@@ -55,6 +55,7 @@ export function memoryJournal(secrets = []) {
 export function fakeClient() {
   const sends = [];
   const replies = [];
+  const downloads = [];
   const cardUpdates = [];
   // Every card WeCom would show, in the order it was sent: a passive card
   // reply (`replyTemplateCard`) or a proactive one (`sendMessage`).
@@ -70,7 +71,7 @@ export function fakeClient() {
     cards.push({ chat, card });
   };
   const client = Object.assign(new EventEmitter(), {
-    sends, replies, cardUpdates, cards,
+    sends, replies, downloads, cardUpdates, cards,
     connected: false,
     connect() { this.connected = true; return this; },
     disconnect() { this.connected = false; },
@@ -86,6 +87,10 @@ export function fakeClient() {
       return { headers: { req_id: frame.headers.req_id }, errcode: 0, errmsg: 'ok' };
     },
     async updateTemplateCard(frame, card) { cardUpdates.push({ frame, card }); return { headers: { req_id: frame.headers.req_id }, errcode: 0, errmsg: 'ok' }; },
+    async downloadFile(url, aesKey) {
+      downloads.push({ url, aesKey });
+      return { buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]), filename: 'test.png' };
+    },
   });
   return client;
 }
@@ -170,6 +175,7 @@ export function fakeHost({
   const compactions = [];
   const agentResolutions = [];
   const renames = [];
+  const titleRefreshes = [];
   const liveAgents = new Map();
   const compacted = compactResult === undefined
     ? { compactionId: 'c1', summarySeq: 30, shadowedSeqs: [1, 2, 3], shadowedTokenCount: 1234 }
@@ -206,6 +212,22 @@ export function fakeHost({
   };
   const titleService = {
     rename(session, title) { renames.push({ sessionId: session.id, title }); return { title }; },
+    get(session) {
+      const row = rows.find(item => item.sessionId === session.id);
+      const title = row?.projections?.values?.title;
+      if (typeof title !== 'string') return undefined;
+      return { title, source: { kind: row?.titleSource ?? 'user' } };
+    },
+    async refresh(session) {
+      titleRefreshes.push({ sessionId: session.id });
+      const row = rows.find(item => item.sessionId === session.id);
+      if (row) {
+        row.projections ??= { values: {} };
+        row.projections.values.title = '自动标题';
+        row.titleSource = 'provider';
+      }
+      return { title: '自动标题' };
+    },
   };
   // Every Session this fake creates is live, exactly like the real store's.
   const liveSessions = new Map();
@@ -217,7 +239,7 @@ export function fakeHost({
   };
   const ctx = {
     handlers, prompts, cancels, listCalls, creates, selections, defaultSaves, compactions,
-    agentResolutions, renames, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
+    agentResolutions, renames, titleRefreshes, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
     on(name, fn) { handlers.set(name, fn); return () => { if (handlers.get(name) === fn) handlers.delete(name); }; },
     get(name) {
       if (name === 'workspaceRegistry') return registry;
@@ -288,7 +310,7 @@ export function fakeHost({
 }
 
 let counter = 0;
-export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot', msgtype = 'text', quote } = {}) {
+export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot', msgtype = 'text', quote, mixed, imageUrl } = {}) {
   const msgid = id ?? `m${++counter}`;
   return {
     cmd: 'aibot_msg_callback',
@@ -299,7 +321,9 @@ export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot'
       ...(chat === user ? {} : { chatid: chat }),
       from: { userid: user },
       response_url: 'https://example.invalid/secret-callback',
-      ...(msgtype === 'text' ? { text: { content } } : { image: { url: 'https://example.invalid/img', aeskey: 'k' } }),
+      ...(msgtype === 'text' ? { text: { content } }
+        : msgtype === 'image' ? { image: { url: imageUrl ?? 'https://example.invalid/img', aeskey: 'k' } } : {}),
+      ...(mixed ? { mixed } : {}),
       ...(quote !== undefined ? { quote: { msgtype: 'text', text: { content: quote } } } : {}),
     },
   };
@@ -322,7 +346,7 @@ export function finishedSession(id, { turn = 1, text = '完成', reason = 'compl
 
 export const baseSettings = {
   botId: 'bot', secretRef: 'WECOM_BOT_SECRET', wsUrl: '',
-  adminUserIds: [], adminWorkspaces: [],
+  adminUserIds: [], adminBroadcastMuted: [], adminWorkspaces: [],
   answerTimeoutMs: 1000, approvalTimeoutMs: 1_800_000, remoteApprovals: false,
 };
 

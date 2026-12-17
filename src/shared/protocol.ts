@@ -192,6 +192,8 @@ export interface StoreSettings {
   readonly wsUrl: string;
   /** Administrators: switch Sessions, receive approvals, reach every notice. */
   readonly adminUserIds: readonly string[];
+  /** Administrators who opted out of broadcasts of other Sessions' content. */
+  readonly adminBroadcastMuted: readonly string[];
   /** Workspaces an administrator's notices cover; empty means every one. */
   readonly adminWorkspaces: readonly string[];
   /** How long a question stays answerable from WeCom before it falls back to the DSH page. */

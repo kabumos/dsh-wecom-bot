@@ -189,7 +189,7 @@ export interface StoreOpResult {
 export function validateSettingsPatch(patch: StoreSettingsPatch): StoreSettingsPatch | string {
   const record = patch as Record<string, unknown>;
   const known = new Set([
-    'wsUrl', 'adminUserIds', 'adminWorkspaces', 'answerTimeoutMs', 'approvalTimeoutMs', 'remoteApprovals', 'logEnabled', 'logRetentionDays',
+    'wsUrl', 'adminUserIds', 'adminBroadcastMuted', 'adminWorkspaces', 'answerTimeoutMs', 'approvalTimeoutMs', 'remoteApprovals', 'logEnabled', 'logRetentionDays',
   ]);
   for (const key of Object.keys(record)) if (!known.has(key)) return `无法识别的设置项：${key}`;
   const clean: Record<string, unknown> = {};
@@ -209,6 +209,11 @@ export function validateSettingsPatch(patch: StoreSettingsPatch): StoreSettingsP
       if (typeof path !== 'string' || !path.trim() || path.length > 1024) return '通知范围里的 Workspace 路径不正确。';
     }
     clean.adminWorkspaces = uniqueIds(record.adminWorkspaces);
+  }
+  if (record.adminBroadcastMuted !== undefined) {
+    if (!Array.isArray(record.adminBroadcastMuted)) return '广播设置不正确。';
+    for (const id of record.adminBroadcastMuted) if (!validBindingId(id)) return '需要有效的企微 userid。';
+    clean.adminBroadcastMuted = uniqueIds(record.adminBroadcastMuted);
   }
   if (record.answerTimeoutMs !== undefined) {
     const ms = Number(record.answerTimeoutMs);

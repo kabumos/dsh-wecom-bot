@@ -1,57 +1,86 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSessionTitler, SESSION_TITLE_PREFIX, sessionTitleFor } from '../dist/host/session-title.js';
+import { createSessionTitler, SESSION_TITLE_PREFIX } from '../dist/host/session-title.js';
 
 /**
- * Session naming is a decoration on top of Session creation: it must be exact
- * when it can work, and silent when it cannot.
+ * Titles are cosmetic: refresh only a legacy synthetic `wecom-bot-*` user title,
+ * and journal failures instead of throwing.
  */
 
-test('a title names the principal it belongs to', () => {
+const live = { id: 'session-1' };
+
+function fixture(overrides = {}) {
+  const records = [];
+  const refreshes = [];
+  const title = {
+    title: 'wecom-bot-alice',
+    source: { kind: 'user' },
+    ...overrides.snapshot,
+  };
+  const service = {
+    get: () => title,
+    refresh: async (session) => {
+      refreshes.push(session);
+      if (overrides.error) throw overrides.error;
+      return { title: '修复登录问题' };
+    },
+  };
+  const ctx = overrides.ctx ?? {
+    get: name => (name === 'sessions' ? { get: () => live } : service),
+  };
+  const titler = createSessionTitler({ ctx, journal: { write: record => records.push(record) } });
+  return { titler, records, refreshes };
+}
+
+test('the legacy title prefix is fixed', () => {
   assert.equal(SESSION_TITLE_PREFIX, 'wecom-bot-');
-  assert.equal(sessionTitleFor('alice'), 'wecom-bot-alice');
-  assert.equal(sessionTitleFor('wrOgAAAAexample'), 'wecom-bot-wrOgAAAAexample');
 });
 
-test('a deployment without the services journals the attempt instead of throwing', () => {
-  const records = [];
-  const titler = createSessionTitler({ ctx: { get: () => undefined }, journal: { write: record => records.push(record) } });
-  titler.name('session-1', 'wecom-bot-alice');
-  assert.deepEqual(records, [
-    { event: 'dsh.session.title', sessionId: 'session-1', title: 'wecom-bot-alice', outcome: 'unavailable' },
-  ]);
+test('a legacy pinned title is refreshed through the live Session', async () => {
+  const { titler, records, refreshes } = fixture();
+  await titler.refreshLegacy('session-1');
+  assert.deepEqual(refreshes, [live]);
+  assert.equal(records[0].outcome, 'refreshed');
 });
 
-test('a Session that is not live cannot be named', () => {
-  const records = [];
-  const title = { rename() { throw new Error('should not be called'); } };
-  const ctx = { get: name => (name === 'sessions' ? { get: () => undefined } : title) };
-  createSessionTitler({ ctx, journal: { write: record => records.push(record) } }).name('session-1', 'wecom-bot-alice');
-  assert.equal(records[0].outcome, 'unavailable', 'a cold Session has no log to pin a title into');
+test('a legacy title behind a marker emoji is refreshed too', async () => {
+  const { titler, records, refreshes } = fixture({
+    snapshot: { title: '📝 wecom-bot-alice', source: { kind: 'user' } },
+  });
+  await titler.refreshLegacy('session-1');
+  assert.deepEqual(refreshes, [live]);
+  assert.equal(records[0].outcome, 'refreshed');
 });
 
-test('the live Session object is renamed, and the outcome is recorded', () => {
-  const records = [];
-  const live = { id: 'session-1' };
-  const renames = [];
-  const ctx = {
-    get: name => (name === 'sessions'
-      ? { get: id => (id === 'session-1' ? live : undefined) }
-      : { rename: (session, title) => { renames.push({ session, title }); return { title }; } }),
-  };
-  createSessionTitler({ ctx, journal: { write: record => records.push(record) } }).name('session-1', 'wecom-bot-alice');
-  assert.deepEqual(renames, [{ session: live, title: 'wecom-bot-alice' }]);
-  assert.equal(records[0].outcome, 'renamed');
+test('automatic or non-legacy titles are left alone', async () => {
+  for (const snapshot of [
+    { title: '修复登录问题', source: { kind: 'provider' } },
+    { title: '手动标题', source: { kind: 'user' } },
+    { title: '📝 手动标题', source: { kind: 'user' } },
+  ]) {
+    const { titler, records, refreshes } = fixture({ snapshot });
+    await titler.refreshLegacy('session-1');
+    assert.equal(refreshes.length, 0);
+    assert.equal(records.length, 0);
+  }
 });
 
-test('a rejected title is journaled, never propagated', () => {
-  const records = [];
-  const ctx = {
-    get: name => (name === 'sessions'
-      ? { get: () => ({ id: 'session-1' }) }
-      : { rename() { throw new Error('title too long'); } }),
-  };
-  createSessionTitler({ ctx, journal: { write: record => records.push(record) } }).name('session-1', 'wecom-bot-alice');
+test('a missing service or cold Session is silent', async () => {
+  const { titler, records, refreshes } = fixture({ ctx: { get: () => undefined } });
+  await titler.refreshLegacy('session-1');
+  assert.equal(refreshes.length, 0);
+  assert.equal(records.length, 0);
+
+  const cold = fixture({ ctx: { get: name => (name === 'sessions' ? { get: () => undefined } : {}) } });
+  await cold.titler.refreshLegacy('session-1');
+  assert.equal(cold.refreshes.length, 0);
+  assert.equal(cold.records.length, 0);
+});
+
+test('a rejected refresh is journaled, never thrown', async () => {
+  const { titler, records } = fixture({ error: new Error('no provider route') });
+  await titler.refreshLegacy('session-1');
+  assert.equal(records[0].outcome, 'refresh-failed');
   assert.equal(records[0].level, 'warn');
-  assert.match(records[0].error.message, /title too long/);
+  assert.match(records[0].error.message, /no provider route/);
 });

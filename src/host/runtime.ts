@@ -132,7 +132,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
   const permissions: PermissionService = createPermissionService({ ctx, sessionController: ctx.sessionController, journal });
   const titles = createSessionTitler({ ctx, journal });
-  const sessionOps: SessionOperations = createSessionOperations({ ctx, workspaces, catalogs, titles, journal });
+  const sessionOps: SessionOperations = createSessionOperations({ ctx, workspaces, catalogs, journal });
   const provisioner: SessionProvisioner = createSessionProvisioner({
     sessionController: ctx.sessionController,
     models,
@@ -141,7 +141,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     catalogs,
     bindings: store,
     bindingKey: binding => `${binding.kind}:${binding.id}`,
-    titles,
     journal,
     log,
   });
@@ -237,6 +236,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       botId: settings.botId, secretRef: settings.secretRef, secretConfigured: Boolean(resolved),
       wsUrl: settings.wsUrl || 'sdk-default',
       adminUserIds: settings.adminUserIds, adminWorkspaces: settings.adminWorkspaces,
+      adminBroadcastMuted: settings.adminBroadcastMuted,
       answerTimeoutMs: settings.answerTimeoutMs, approvalTimeoutMs: settings.approvalTimeoutMs, remoteApprovals: settings.remoteApprovals,
     };
     if (connection === identity) {
@@ -268,6 +268,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     const created = createBridge({
       ctx, client, settings, router, log, journal, observations, rounds, catalogs, status, scrub,
       ops: sessionOps, workspaces, cards,
+      titles,
       brokeredInteractions: Boolean(interactionTransport), notificationOnly: !interactionTransport,
     });
     stopBridge = created.start();

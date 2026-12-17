@@ -14,7 +14,7 @@
  *   models.ts         DSH model catalog and Session-local model selection
  *   groups-view.ts    the groups table the settings page shows and edits, and the
  *                     validation every store op goes through
- *   session-title.ts  the `wecom-bot-<userid|chatid>` title every new Session gets
+ *   session-title.ts  retires legacy `wecom-bot-*` pinned titles on next prompt
  *   bridge/           one live WeCom connection: inbound, commands, notices, outbox
  *   catalog.ts        DSH Sessions grouped by Workspace (archived/subagent hidden)
  *   observation.ts    refused senders, kept in memory for the page to authorize

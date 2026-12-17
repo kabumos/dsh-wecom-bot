@@ -26,6 +26,91 @@ export function limitBytes(text: string, maxBytes: number): string {
   return result + marker;
 }
 
+/** Split text into UTF-8 byte-bounded chunks, preferring line boundaries and
+ * closing/re-opening fenced code blocks that continue in the next chunk. */
+export function splitMarkdownBytes(text: string, maxBytes: number): string[] {
+  if (byteLength(text) <= maxBytes) return [text];
+  const chunks: string[] = [];
+  let chunk = '';
+  let fence = '';
+  const fenceClose = '\n```';
+  const bodyOf = () => (fence && chunk.startsWith(`${fence}\n`)) ? chunk.slice(fence.length + 1) : chunk;
+  const flush = () => {
+    if (!chunk) return;
+    let out = chunk;
+    if (fence && bodyOf().trim()) out = out.replace(/\n+$/, '') + fenceClose;
+    chunks.push(out);
+    chunk = fence ? `${fence}\n` : '';
+  };
+  const append = (piece: string) => {
+    const suffix = fence ? fenceClose : '';
+    if (byteLength(chunk) + byteLength(piece) + byteLength(suffix) <= maxBytes) {
+      chunk += piece;
+      return true;
+    }
+    return false;
+  };
+  const appendLongLine = (line: string) => {
+    let remaining = line;
+    while (remaining.length) {
+      const suffix = fence ? fenceClose : '';
+      const available = maxBytes - byteLength(chunk) - byteLength(suffix);
+      if (available <= 0) {
+        flush();
+        continue;
+      }
+      let take = '';
+      let used = 0;
+      for (const char of remaining) {
+        const size = byteLength(char);
+        if (used + size > available) break;
+        used += size;
+        take += char;
+      }
+      if (!take) {
+        flush();
+        continue;
+      }
+      chunk += take;
+      remaining = remaining.slice(take.length);
+      if (remaining.length) flush();
+    }
+  };
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const piece = index < lines.length - 1 ? `${line}\n` : line;
+    const trimmed = line.trimStart();
+    const isFence = /^(```|~~~)/.test(trimmed);
+    if (!append(piece)) {
+      flush();
+      if (!append(piece)) appendLongLine(piece);
+    }
+    if (isFence) {
+      if (fence) {
+        if (trimmed.startsWith(fence.trim().slice(0, 3))) fence = '';
+      } else if (byteLength(trimmed) + 40 <= maxBytes) {
+        fence = trimmed.trimEnd();
+      }
+    }
+  }
+  if (chunk) {
+    if (fence && bodyOf().trim()) chunk = chunk.replace(/\n+$/, '') + fenceClose;
+    chunks.push(chunk);
+  }
+  return chunks;
+}
+
+/** Split one outgoing message into several WeCom messages. Each chunk carries
+ * a `（i/n）` prefix; a message that already fits is returned unchanged. */
+export function splitMessage(text: string, maxBytes: number): string[] {
+  if (byteLength(text) <= maxBytes) return [text];
+  const budget = Math.max(128, maxBytes - 16);
+  const parts = splitMarkdownBytes(text, budget);
+  if (parts.length <= 1) return parts;
+  return parts.map((part, index) => `（${index + 1}/${parts.length}）\n${part}`);
+}
+
 /** Escape Markdown so untrusted text renders literally in WeCom. */
 export function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}\[\]()#+.!>|~-]/g, '\\$&');
@@ -57,11 +142,20 @@ export function shortId(id: string): string {
   return `${prefix}${rest.length > 10 ? `${rest.slice(0, 10)}…` : rest}`;
 }
 
+/** Short display code derived from the Session UUID: the first characters of
+ * the suffix after the shared `session-` marker. DSH creates Session ids as
+ * `session-<UUID>`, so this is the first 8 hex digits — like a short Git hash. */
+export function sessionCode(id: string, visibleChars = 8): string {
+  const { rest } = splitSessionId(id);
+  return rest.slice(0, visibleChars);
+}
+
 /** A plain (no ellipsis) Session id prefix long enough to resolve uniquely
  * through {@link SessionDirectory.resolve} (≥ 6 chars past a shared marker) —
  * safe to paste after `/session`, and what {@link extractSessionPointer} looks
- * for inside a WeCom "quote" (reply-to) reference. */
-export function sessionToken(id: string, visibleChars = 12): string {
+ * for inside a WeCom "quote" (reply-to) reference. The default stays short
+ * and is the same prefix shown as the 8-character {@link sessionCode}. */
+export function sessionToken(id: string, visibleChars = 8): string {
   const { prefix, rest } = splitSessionId(id);
   return `${prefix}${rest.slice(0, visibleChars)}`;
 }
