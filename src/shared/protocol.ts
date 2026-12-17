@@ -205,6 +205,8 @@ export interface StoreSettings {
   /** Whether the JSONL conversation journal is written. */
   readonly logEnabled: boolean;
   readonly logRetentionDays: number;
+  /** Show a card with upload limits and safety hints when a file arrives. */
+  readonly fileUploadCardEnabled: boolean;
 }
 
 /** One settings edit; omitted fields keep their stored value. */

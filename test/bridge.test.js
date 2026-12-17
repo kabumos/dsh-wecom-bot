@@ -25,6 +25,7 @@ const silent = { warn() {}, error() {}, info() {} };
 const TEST_PNG = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16),
 ]);
+const TEST_PDF = Buffer.from('%PDF-1.7\nhello');
 
 /**
  * The whole Host stack below the socket: store → router → provisioner → bridge.
@@ -207,10 +208,105 @@ test('an unreadable image is refused before any prompt is submitted', async () =
   h.stop();
 });
 
-test('voice and file messages still say only text and images are supported', async () => {
+test('a file message is downloaded, staged with DSH and submitted as a file part with an upload card', async () => {
   const h = await harness();
+  h.client.downloadFile = async (url, aesKey) => {
+    h.client.downloads.push({ url, aesKey });
+    return { buffer: TEST_PDF, filename: 'report.pdf' };
+  };
+  await h.send('', { msgtype: 'file', fileUrl: 'https://files.example/report' });
+  assert.deepEqual(h.client.downloads, [{ url: 'https://files.example/report', aesKey: 'k' }]);
+  assert.deepEqual(h.ctx.uploadedFiles, [{ sessionId: 'session-created-1', name: 'report.pdf', bytes: TEST_PDF.length }]);
+  assert.deepEqual(h.ctx.prompts.at(-1).content, [{ type: 'file', receiptId: 'receipt-1' }]);
+  const card = lastCard(h);
+  assert.equal(card.card_type, 'text_notice');
+  assert.match(card.main_title.title, /收到文件/);
+  assert.equal(card.horizontal_content_list.find(row => row.keyname === '文件').value, 'report.pdf');
+  assert.match(card.horizontal_content_list.find(row => row.keyname === '上传限制').value, /20 MB/);
+  assert.equal(h.client.sends.length, 0, 'the card is the passive reply, not a second push');
+  const logged = h.journal.find('dsh.prompt').at(-1).request.content;
+  assert.deepEqual(logged, [{ type: 'file', name: 'report.pdf', bytes: TEST_PDF.length }],
+    'the journal keeps file metadata, not the upload receipt or bytes');
+  assert.equal(JSON.stringify(logged).includes('receipt-1'), false);
+  h.stop();
+});
+
+test('a risky file is still submitted, but both the card and text warning say why', async () => {
+  const h = await harness();
+  h.client.downloadFile = async () => ({ buffer: Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64)]), filename: 'invoice.pdf' });
   await h.send('', { msgtype: 'file' });
-  assert.match(lastReply(h), /目前只支持文本和图片消息/);
+  const card = lastCard(h);
+  assert.match(card.main_title.title, /有风险提示/);
+  assert.match(card.sub_title_text, /可执行程序|扩展名/);
+  assert.match(card.main_title.desc, /不要让 AI 或本机执行文件/);
+  assert.equal(h.ctx.prompts.length, 1, 'the warning does not silently block the analysis');
+  h.stop();
+
+  const plain = await harness({ fileUploadCardEnabled: false });
+  plain.client.downloadFile = async () => ({ buffer: Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64)]), filename: 'invoice.pdf' });
+  await plain.send('', { msgtype: 'file' });
+  assert.equal(plain.client.cards.length, 0, 'the administrator turned the card off');
+  assert.match(lastReply(plain), /已提交给 DSH/);
+  assert.match(lastReply(plain), /安全提示/);
+  assert.match(lastReply(plain), /可执行程序/);
+  plain.stop();
+});
+
+test('the file upload card can be switched off while the short submitted notice remains', async () => {
+  const h = await harness({ fileUploadCardEnabled: false });
+  h.client.downloadFile = async () => ({ buffer: TEST_PDF, filename: 'report.pdf' });
+  await h.send('', { msgtype: 'file' });
+  assert.equal(h.client.cards.length, 0);
+  assert.match(lastReply(h), /已提交给 DSH/);
+  assert.match(lastReply(h), /含 1 个文件：report\.pdf/);
+  assert.deepEqual(h.ctx.prompts.at(-1).content, [{ type: 'file', receiptId: 'receipt-1' }]);
+  h.stop();
+});
+
+test('a file that DSH cannot stage is refused before any prompt is submitted', async () => {
+  const h = await harness({}, { fileUploads: false });
+  h.client.downloadFile = async () => ({ buffer: TEST_PDF, filename: 'report.pdf' });
+  await h.send('', { msgtype: 'file' });
+  const card = lastCard(h);
+  assert.match(card.main_title.title, /无法提交文件/);
+  assert.match(card.main_title.desc, /当前 DSH 不支持文件上传/);
+  assert.equal(card.horizontal_content_list.find(row => row.keyname === '文件').value, 'report.pdf');
+  assert.equal(h.ctx.prompts.length, 0);
+  const failed = h.journal.find('wecom.file.failed').at(-1);
+  assert.equal(failed.stage, 'upload');
+  assert.equal(failed.level, 'warn');
+  assert.equal(h.journal.find('round.complete').at(-1).response.reason, 'file-upload-failed');
+  h.stop();
+});
+
+test('an unreadable file is refused before any upload or prompt is submitted', async () => {
+  const h = await harness();
+  h.client.downloadFile = async () => { throw new Error('file URL expired'); };
+  await h.send('', { msgtype: 'file' });
+  assert.match(lastCard(h).main_title.title, /无法提交文件/);
+  assert.match(lastCard(h).main_title.desc, /文件下载失败/);
+  assert.match(lastCard(h).horizontal_content_list.find(row => row.keyname === '上传限制').value, /20 MB/);
+  assert.equal(h.ctx.uploadedFiles.length, 0);
+  assert.equal(h.ctx.prompts.length, 0);
+  assert.equal(h.journal.find('wecom.file.failed').at(-1).stage, 'download');
+  h.stop();
+});
+
+test('with the upload card off, a refused file gets the plain reason instead', async () => {
+  const h = await harness({ fileUploadCardEnabled: false });
+  h.client.downloadFile = async () => { throw new Error('file URL expired'); };
+  await h.send('', { msgtype: 'file' });
+  assert.equal(h.client.cards.length, 0);
+  assert.match(lastReply(h), /无法提交文件/);
+  assert.match(lastReply(h), /文件下载失败/);
+  h.stop();
+});
+
+test('voice messages still are not supported', async () => {
+  const h = await harness();
+  await h.send('', { msgtype: 'voice' });
+  assert.match(lastReply(h), /目前只支持文本、图片和文件消息/);
+  assert.match(lastReply(h), /语音暂时无法/);
   assert.equal(h.ctx.prompts.length, 0);
   h.stop();
 });
@@ -1279,8 +1375,7 @@ test('a picker card only answers to its own administrator in their private chat'
   assert.ok(h.journal.find('wecom.card.rejected').length >= 2);
 
   h.client.emit('event.template_card_event', cardClick(card.task_id, 'opt_1', root));
-  await settle();
-  assert.equal(h.ctx.creates.length, 1);
+  assert.ok(await until(() => h.ctx.creates.length === 1), 'the asking administrator decides');
   assert.equal(h.ctx.creates[0].workspaceId, 'w2');
   h.stop();
 });
@@ -1402,8 +1497,7 @@ test('a Workspace list longer than one card is split, and a global index picks t
   assert.deepEqual(cards[1].checkbox.option_list.map(option => option.id), ['opt_19']);
 
   h.client.emit('event.template_card_event', cardSubmit(cards[1].task_id, ['opt_19'], root));
-  await settle();
-  assert.equal(h.ctx.creates.length, 1);
+  assert.ok(await until(() => h.ctx.creates.length === 1), 'the submitted workspace creates one Session');
   assert.equal(h.ctx.creates[0].workspaceId, 'w20');
   assert.equal(h.store.adminWorkspace('root'), directories[19]);
   h.stop();

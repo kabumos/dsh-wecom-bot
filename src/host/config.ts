@@ -51,6 +51,8 @@ export interface BridgeSettings {
   /** How long a question and an approval stay answerable from WeCom. */
   readonly approvalTimeoutMs: number;
   readonly remoteApprovals: boolean;
+  /** Show the per-file upload/safety card; still sends plain risk warnings when off. */
+  readonly fileUploadCardEnabled: boolean;
 }
 
 export interface JournalSettings {
@@ -104,6 +106,7 @@ export function readBridgeSettings(config: PluginConfig, settings: StoreSettings
       settings.approvalTimeoutMs, MIN_APPROVAL_TIMEOUT_MS, MAX_APPROVAL_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS,
     ),
     remoteApprovals: settings.remoteApprovals === true,
+    fileUploadCardEnabled: settings.fileUploadCardEnabled !== false,
   };
 }
 

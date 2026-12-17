@@ -668,6 +668,7 @@ test('a fresh store starts from the documented settings defaults', async () => {
     remoteApprovals: true,
     logEnabled: true,
     logRetentionDays: 14,
+    fileUploadCardEnabled: true,
   });
   assert.equal(store.file.endsWith('settings.json'), true, 'the plugin owns one document');
 });
@@ -735,6 +736,7 @@ test('hand-edited settings are re-typed and clamped, never trusted', async () =>
   assert.equal(settings.remoteApprovals, true, 'legacy approval flags never disable scoped administrator interactions');
   assert.equal(settings.logEnabled, true, 'only a real false turns the journal off');
   assert.equal(settings.logRetentionDays, 1, 'clamped to the documented minimum');
+  assert.equal(settings.fileUploadCardEnabled, true, 'the upload card is on by default');
 });
 
 test('a file without a settings block keeps its groups and gets the defaults', async () => {
@@ -758,6 +760,7 @@ test('a file without a settings block keeps its groups and gets the defaults', a
     remoteApprovals: true,
     logEnabled: true,
     logRetentionDays: 14,
+    fileUploadCardEnabled: true,
   });
   assert.equal(store.group('g1').name, '朋友');
   assert.equal(store.label('user:alice'), '爱丽丝');
