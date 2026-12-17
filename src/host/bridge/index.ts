@@ -145,7 +145,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // Approval recipients are scoped administrators only, never a bound member.
     const scopedAdmin = admin && await directory.permitted(notice.sessionId);
     const bound = router.forSession(notice.sessionId).some(binding => binding.id === notice.chat);
-    const selected = admin && selection.get(notice.chat, notice.chat) === notice.sessionId;
+    const selected = scopedAdmin && selection.get(notice.chat, notice.chat) === notice.sessionId;
     const broadcasting = scopedAdmin && !broadcastOff(notice.chat);
     if (notice.kind === 'approval' || notice.kind === 'approval-request') {
       return scopedAdmin && (!broadcastOff(notice.chat) || bound || selected);

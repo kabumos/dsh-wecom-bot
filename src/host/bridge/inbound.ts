@@ -66,7 +66,8 @@ function imageRef(image: unknown): InboundImage | undefined {
   if (typeof value.url !== 'string' || !value.url) return undefined;
   try {
     const parsed = new URL(value.url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    // WeCom serves media over HTTPS only; never fetch a plain-http or other-scheme URL.
+    if (parsed.protocol !== 'https:') return undefined;
   } catch {
     return undefined;
   }
