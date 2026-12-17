@@ -46,8 +46,8 @@ test('mixed messages preserve text and images in order; groups lose a leading me
   ]);
 });
 
-test('non-http image references are ignored', () => {
-  for (const url of ['file:///etc/passwd', 'not a url', 'data:image/png;base64,AAAA']) {
+test('only https image references are accepted', () => {
+  for (const url of ['http://img.example/a.png', 'file:///etc/passwd', 'not a url', 'data:image/png;base64,AAAA']) {
     const message = parseInbound(frame({ msgtype: 'image', image: { url, aeskey: 'x' } }), botId);
     assert.equal(message.images, undefined, url);
   }
