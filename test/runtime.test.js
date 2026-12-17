@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, Config, inject } from '../dist/host/index.js';
 import { createRuntime } from '../dist/host/runtime.js';
-import { storeRoute } from '../dist/host/routes.js';
+import { sessionOwnersRoute, storeRoute } from '../dist/host/routes.js';
 import { fakeClient, fakeHost, finishedSession, frame, memoryJournal, settle, until, writeStore } from './helpers.js';
 
 // Every runtime in this file must own a throwaway DSH home: the store writes
@@ -328,6 +328,7 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     assert.equal(state.path, '/api/wecom-bot/state');
     assert.deepEqual(state.methods, ['GET']);
     assert.ok(routes.get('/api/wecom-bot/store'), 'both routes are registered');
+    assert.ok(routes.get('/api/wecom-bot/session-owners'), 'the sidebar marker route is registered');
     const response = await state.fetch(new Request('http://localhost/api/wecom-bot/state?refresh=1'));
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const body = await response.json();
@@ -341,9 +342,40 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     await dispose();
     assert.equal(routes.get('/api/wecom-bot/state'), undefined);
     assert.equal(routes.get('/api/wecom-bot/store'), undefined);
+    assert.equal(routes.get('/api/wecom-bot/session-owners'), undefined);
     const lines = (await readFile(body.journal.file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.event).filter(event => event.startsWith('plugin.')), ['plugin.start', 'plugin.stop']);
   }
+}));
+
+test('operator notes mark bound Sessions locally and follow note edits without touching the title', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const client = fakeClient();
+  const runtime = createRuntime({
+    ctx, journal: memoryJournal(), log: silent, config: Config({ botId: 'bot' }), createClient: () => client,
+  });
+  await runtime.start();
+  await runtime.store.load();
+  await runtime.applyOps([
+    { op: 'member.add', groupId: 'default', kind: 'user', id: 'zhangsan', label: '小胖' },
+    { op: 'member.update', key: 'user:zhangsan', patch: { sessionId: 'session-1' } },
+  ]);
+  const route = sessionOwnersRoute(runtime);
+  const read = async () => {
+    const response = await route.fetch(new Request('http://localhost/api/wecom-bot/session-owners'));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return await response.json();
+  };
+  assert.deepEqual(await read(), { owners: { 'session-1': '小胖' } });
+  assert.equal(ctx.renames.length, 0, 'the marker is not a Session rename');
+
+  await runtime.applyOps([{ op: 'label.set', key: 'user:zhangsan', label: '张三' }]);
+  assert.deepEqual(await read(), { owners: { 'session-1': '张三' } });
+
+  await runtime.applyOps([{ op: 'label.set', key: 'user:zhangsan', label: '' }]);
+  assert.deepEqual(await read(), { owners: {} }, 'no note means no marker');
+  await runtime.stop();
 }));
 
 test('authorizing a sender greets them once through the live bridge', () => withHome(async () => {
