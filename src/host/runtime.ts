@@ -30,7 +30,7 @@ import { createStatusTracker, type StatusTracker } from './status.js';
 import { summarizeTurn, type TurnSummary } from './turns.js';
 import { createWorkspaceService, pluginWorkspacePath } from './workspaces.js';
 import {
-  STORE_VERSION, type BridgeStateView, type ModelCatalogView, type PresetCatalogView, type StoreOp, type RoutingView,
+  STORE_VERSION, type BridgeStateView, type ModelCatalogView, type PresetCatalogView, type ReconnectResponse, type StoreOp, type RoutingView,
 } from '../shared/protocol.js';
 
 /**
@@ -64,6 +64,8 @@ export interface Runtime {
   state(options?: { readonly refresh?: boolean }): Promise<BridgeStateView>;
   /** The groups/members table for the settings page. */
   routingView(options?: { readonly refresh?: boolean }): Promise<RoutingView>;
+  /** Drop the current socket and dial again with a fresh client, resetting SDK retry counters. */
+  reconnect(): Promise<ReconnectResponse>;
   /** Apply settings-page group and member edits. */
   applyOps(ops: readonly StoreOp[]): Promise<StoreOpResult>;
   /** Values the journal must scrub (the resolved Bot Secret). */
@@ -185,7 +187,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       // Surface the SDK's terminal conditions on the settings page.
       if (/^Authentication failed/.test(text)) status.set('error', `认证失败：${text.replace(/^Authentication failed:\s*/, '').slice(0, 160)}`);
       else if (/^Max auth failure attempts/.test(text)) status.set('error', '多次认证失败，已停止重试；请检查 Bot ID 与 Secret');
-      else if (/^Max reconnect attempts/.test(text)) status.set('offline', '多次重连失败，已停止重连；在插件页的「连接」里重新保存一次即可再连');
+      else if (/^Max reconnect attempts/.test(text)) status.set('offline', '多次重连失败，已停止重连；在插件页的「连接」里点击「重新连接」即可再连');
     };
     return { debug() {}, info: forward('info'), warn: forward('warn'), error: forward('error') };
   }
@@ -353,6 +355,34 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     });
   }
 
+  async function reconnect(): Promise<ReconnectResponse> {
+    await store.load();
+    if (disposed) return { ok: false, error: '插件正在停止，请稍后重试。' };
+    const settings = readBridgeSettings(config, store.settings());
+    if (!settings.botId) return { ok: false, error: '缺少 Bot ID，请先编辑连接设置。' };
+    if (settings.wsUrl && !isTrustedWsUrl(settings.wsUrl)) {
+      return { ok: false, error: 'WebSocket 地址必须是不含账号密码的 wss:// 地址，请先编辑连接设置。' };
+    }
+    // The identity itself did not move, so clear it to make `reconfigure` build
+    // a new bridge and client instead of handing settings to the old socket.
+    let failure: unknown;
+    const run = queue.then(async () => {
+      if (disposed) return;
+      teardown();
+      identity = '';
+      await reconfigure();
+    });
+    queue = run.catch(error => {
+      failure = error;
+      log.error('WeCom reconnect failed (details in the plugin journal)');
+      journal.write({ event: 'bridge.error', level: 'error', stage: 'reconnect', error });
+    });
+    await queue;
+    if (failure) return { ok: false, error: '重新连接失败，请稍后重试。' };
+    if (!bridge) return { ok: false, error: status.connection().detail ?? '无法重新连接，请稍后重试。' };
+    return { ok: true };
+  }
+
   return {
     observations, rounds, status, catalogs, store,
     current: () => bridge,
@@ -389,6 +419,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       await cards.flush();
     },
     routingView,
+    reconnect,
     async applyOps(ops) {
       await store.load();
       const before = new Map(store.bindings().map(binding => [`${binding.kind}:${binding.id}`, binding]));

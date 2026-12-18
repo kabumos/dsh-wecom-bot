@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { BridgeStateView, ConnectionPhase, TrafficStats } from '../../shared/protocol.ts';
-import { storeCredential } from '../api.ts';
+import { reconnectBot, storeCredential } from '../api.ts';
 import { useConfigSave, useSecretStatus } from '../hooks.ts';
 import { relativeTime, validateCredentials } from '../model.ts';
 import type { ClientRemote, ConfigFormScope, StoredConfig } from '../types.ts';
@@ -19,6 +19,9 @@ const PHASES: Record<ConnectionPhase, { label: string; dot: Dot; tone?: 'error' 
   displaced: { label: '被其他连接替换', dot: 'error', tone: 'error' },
   error: { label: '连接错误', dot: 'error', tone: 'error' },
 };
+
+/** Phases where the socket is down or stuck; 未配置 / 配置无效 belong to 编辑 instead. */
+const RECONNECTABLE: ReadonlySet<ConnectionPhase> = new Set(['reconnecting', 'offline', 'displaced', 'error']);
 
 /**
  * 连接: the Bot's live status and its identity, in one card.
@@ -48,6 +51,8 @@ export function ConnectionSection({ scope, base, state, error, disabled, remote,
   const [reveal, setReveal] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [secretError, setSecretError] = useState<string>();
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectError, setReconnectError] = useState<string>();
 
   useEffect(() => { setBotId(base.botId); }, [base.botId]);
 
@@ -56,7 +61,8 @@ export function ConnectionSection({ scope, base, state, error, disabled, remote,
   const dirty = botId.trim() !== base.botId || Boolean(secret.trim());
   const errors = attempted ? validateCredentials({ botId, secret }, status.configured) : {};
   const phase = state ? PHASES[state.connection.phase] ?? PHASES.error : undefined;
-  const detail = error ?? state?.connection.detail;
+  const detail = reconnectError ?? error ?? state?.connection.detail;
+  const canReconnect = !open && !error && state !== undefined && RECONNECTABLE.has(state.connection.phase);
 
   const close = (): void => {
     setEditing(false);
@@ -66,6 +72,20 @@ export function ConnectionSection({ scope, base, state, error, disabled, remote,
     setAttempted(false);
     setSecretError(undefined);
   };
+
+  async function onReconnect(): Promise<void> {
+    setReconnecting(true);
+    setReconnectError(undefined);
+    try {
+      const result = await reconnectBot();
+      if (!result.ok) setReconnectError(result.error ?? '重新连接失败，请稍后重试。');
+    } catch (cause) {
+      setReconnectError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setReconnecting(false);
+      onChanged();
+    }
+  }
 
   async function onSave(): Promise<void> {
     setAttempted(true);
@@ -99,13 +119,18 @@ export function ConnectionSection({ scope, base, state, error, disabled, remote,
             </span>
             <span className="wcb-spacer" />
             {save.saved && !open && <span className="wcb-saved" role="status">已保存。</span>}
+            {canReconnect && (
+              <Button variant="outline" size="sm" disabled={disabled || reconnecting} aria-label="重新连接" onClick={() => { void onReconnect(); }}>
+                {reconnecting ? '重新连接中…' : '重新连接'}
+              </Button>
+            )}
             {!open && (
               <Button variant="outline" size="sm" disabled={disabled} aria-label="编辑连接" onClick={() => setEditing(true)}>
                 编辑
               </Button>
             )}
           </div>
-          {detail && <p className="wcb-status-detail" data-tone={error ? 'error' : phase?.tone}>{detail}</p>}
+          {detail && <p className="wcb-status-detail" data-tone={reconnectError || error ? 'error' : phase?.tone}>{detail}</p>}
           <span className="wcb-kvs">
             <span className="wcb-kv"><span className="wcb-kv-label">Bot ID</span><span className="wcb-kv-value wcb-mono">{base.botId || '未填写'}</span></span>
             <span className="wcb-kv"><span className="wcb-kv-label">Bot Secret</span><span className="wcb-kv-value">{status.configured ? '已保存' : '未设置'}</span></span>
