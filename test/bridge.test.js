@@ -244,6 +244,22 @@ test('a file message is downloaded, staged with DSH and submitted as a file part
   h.stop();
 });
 
+test('a file sent in a group chat is refused: files are single-chat only and nothing is downloaded', async () => {
+  const h = await harness();
+  await h.authorize('group', 'group-1');
+  h.client.downloadFile = async (url, aesKey) => {
+    h.client.downloads.push({ url, aesKey });
+    return { buffer: TEST_PDF, filename: 'report.pdf' };
+  };
+  await h.send('', { chat: 'group-1', user: 'alice', msgtype: 'file', fileUrl: 'https://files.example/report' });
+  assert.deepEqual(h.client.downloads, [], 'no download for a group file');
+  assert.deepEqual(h.ctx.uploadedFiles, []);
+  assert.equal(h.ctx.prompts.length, 0, 'nothing reaches DSH');
+  const card = lastCard(h);
+  assert.match(card.main_title.desc + card.sub_title_text, /单聊/);
+  h.stop();
+});
+
 test('a risky file is still submitted, but both the card and text warning say why', async () => {
   const h = await harness();
   h.client.downloadFile = async () => ({ buffer: Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64)]), filename: 'invoice.pdf' });

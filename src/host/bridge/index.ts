@@ -673,6 +673,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
       rounds.complete(round, 'unsupported');
       return;
     }
+    if (files.length > 0 && message.chatType !== 'single') {
+      const reason = '文件只支持在单聊里发送，请私聊机器人上传。';
+      await replyFileProblem(message, round, `${title('⚠️', '无法提交文件')}\n\n${reason}`, reason);
+      rounds.complete(round, 'blocked', { response: { reason: 'file-private-only' } });
+      return;
+    }
     if (!content && images.length === 0 && files.length === 0) {
       await reply(message, round, `${title('⚠️', '消息内容为空')}\n\n发送文字内容即可继续这个会话。`);
       rounds.complete(round, 'unsupported');

@@ -322,7 +322,7 @@ test('a failed 重新连接 shows the Host error beside the status', async () =>
 
 test('the DSH Session list shows the local operator note as a marker, not in the title', async () => {
   const harness = mount({ sessionOwners: { owners: { 'session-aaaa': '小胖', 'session-bbbb': '群聊备注' } } });
-  assert.deepEqual([...new Set(harness.injectedSlots)], ['plugins.bundle.config', 'sidebar.workspaces']);
+  assert.deepEqual([...new Set(harness.injectedSlots)].sort(), ['conversation.chat.assistant-actions', 'plugins.bundle.config', 'sidebar.workspaces']);
   const row = harness.registrations.get('sidebar.session.row.trailing:wecom-bot.owner');
   assert.ok(row, 'the trailing row slot is registered');
   assert.equal(row.options.order, 50);
