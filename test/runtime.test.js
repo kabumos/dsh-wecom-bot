@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, Config, inject } from '../dist/host/index.js';
 import { createRuntime } from '../dist/host/runtime.js';
-import { storeRoute } from '../dist/host/routes.js';
+import { reconnectRoute, storeRoute } from '../dist/host/routes.js';
 import { fakeClient, fakeHost, finishedSession, frame, memoryJournal, settle, until, writeStore } from './helpers.js';
 
 // Every runtime in this file must own a throwaway DSH home: the store writes
@@ -90,6 +90,65 @@ test('a plaintext or credentialed WebSocket URL is refused before the Secret is 
   assert.deepEqual(reads, [], 'an unusable endpoint is refused before the Secret is touched');
   assert.equal(runtime.status.connection().phase, 'invalid');
   await runtime.stop();
+}));
+
+test('reconnect replaces the socket with a fresh client and keeps the stored config', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const clients = [];
+  const runtime = createRuntime({
+    ctx, journal: memoryJournal(), log: silent,
+    config: Config({ botId: 'bot' }),
+    createClient: () => { const client = fakeClient(); clients.push(client); return client; },
+  });
+  await runtime.start();
+  assert.equal(clients.length, 1);
+  const first = clients[0];
+  assert.equal(first.connected, true);
+  first.emit('authenticated');
+  assert.equal(runtime.status.connection().phase, 'online');
+
+  // The SDK gave up after a long outage: the old client stays dead until a
+  // fresh one is built, and the status shows 已断开.
+  first.emit('disconnected', 'network down');
+  assert.equal(runtime.status.connection().phase, 'offline');
+  const answer = await runtime.reconnect();
+  assert.deepEqual(answer, { ok: true });
+  assert.equal(clients.length, 2, 'a new client dials instead of reusing the exhausted one');
+  assert.equal(first.connected, false, 'the old socket is closed');
+  assert.equal(clients[1].connected, true);
+  assert.equal(runtime.current() !== undefined, true);
+  assert.equal(runtime.status.connection().phase, 'connecting');
+  clients[1].emit('authenticated');
+  assert.equal(runtime.status.connection().phase, 'online');
+
+  await runtime.stop();
+  assert.deepEqual(await runtime.reconnect(), { ok: false, error: '插件正在停止，请稍后重试。' });
+}));
+
+test('reconnect refuses an unconfigured Bot and the route maps its answer', () => withHome(async home => {
+  const { ctx } = hostWithServices();
+  const runtime = createRuntime({
+    ctx, journal: memoryJournal(), log: silent,
+    config: Config({}),
+    createClient: () => assert.fail('must not connect'),
+  });
+  await runtime.start();
+  const response = await reconnectRoute(runtime).fetch(new Request('http://localhost/api/wecom-bot/reconnect', { method: 'POST' }));
+  assert.equal(response.status, 422);
+  const body = await response.json();
+  assert.equal(body.ok, false);
+  assert.match(body.error, /Bot ID/);
+  await runtime.stop();
+
+  const failing = reconnectRoute({ reconnect: async () => ({ ok: false, error: '无法重新连接' }) });
+  const refused = await failing.fetch(new Request('http://localhost/api/wecom-bot/reconnect', { method: 'POST' }));
+  assert.equal(refused.status, 422);
+  assert.deepEqual(await refused.json(), { ok: false, error: '无法重新连接' });
+
+  const broken = reconnectRoute({ reconnect: async () => { throw new Error('boom'); } });
+  const failed = await broken.fetch(new Request('http://localhost/api/wecom-bot/reconnect', { method: 'POST' }));
+  assert.equal(failed.status, 500);
+  assert.equal((await failed.json()).ok, false);
 }));
 
 test('runtime connects with the resolved Secret, never logs it, and serves the full state', () => withHome(async home => {
@@ -328,6 +387,9 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     assert.equal(state.path, '/api/wecom-bot/state');
     assert.deepEqual(state.methods, ['GET']);
     assert.ok(routes.get('/api/wecom-bot/store'), 'both routes are registered');
+    const reconnect = routes.get('/api/wecom-bot/reconnect');
+    assert.ok(reconnect, 'the manual reconnect route is registered');
+    assert.deepEqual(reconnect.methods, ['POST']);
     const response = await state.fetch(new Request('http://localhost/api/wecom-bot/state?refresh=1'));
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const body = await response.json();
@@ -341,6 +403,7 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     await dispose();
     assert.equal(routes.get('/api/wecom-bot/state'), undefined);
     assert.equal(routes.get('/api/wecom-bot/store'), undefined);
+    assert.equal(routes.get('/api/wecom-bot/reconnect'), undefined);
     const lines = (await readFile(body.journal.file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.event).filter(event => event.startsWith('plugin.')), ['plugin.start', 'plugin.stop']);
   }

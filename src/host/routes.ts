@@ -1,4 +1,6 @@
-import { STORE_ROUTE, STATE_ROUTE, type StoreOp, type StoreResponse } from '../shared/protocol.js';
+import {
+  RECONNECT_ROUTE, STORE_ROUTE, STATE_ROUTE, type ReconnectResponse, type StoreOp, type StoreResponse,
+} from '../shared/protocol.js';
 import type { FetchRoute } from './dsh.js';
 import type { Runtime } from './runtime.js';
 
@@ -33,6 +35,28 @@ export function stateRoute(runtime: Pick<Runtime, 'state'>): FetchRoute {
         return json(await runtime.state({ refresh }));
       } catch {
         return json({ error: 'state unavailable' }, 500);
+      }
+    },
+  };
+}
+
+/**
+ * `POST /api/wecom-bot/reconnect` — the settings page's 「重新连接」 button.
+ *
+ * Same authenticated Connection Fetch channel as the other routes: rebuilds the
+ * WeCom connection with a fresh client so a retry-exhausted SDK starts over.
+ */
+export function reconnectRoute(runtime: Pick<Runtime, 'reconnect'>): FetchRoute {
+  return {
+    path: RECONNECT_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    async fetch() {
+      try {
+        const result = await runtime.reconnect();
+        return json(result, result.ok ? 200 : 422);
+      } catch {
+        return json({ ok: false, error: '重新连接失败，请稍后重试。' } satisfies ReconnectResponse, 500);
       }
     },
   };

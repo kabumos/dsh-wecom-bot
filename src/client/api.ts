@@ -1,12 +1,13 @@
 /** Network helpers: the plugin's state route and DSH credential Remotes. */
 import {
-  STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type StoreOp, type StoreResponse,
+  RECONNECT_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type ReconnectResponse, type StoreOp, type StoreResponse,
 } from '../shared/protocol.ts';
 import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.ts';
 
 /** Document-relative, so it follows whatever base path serves the DSH GUI. */
 export const STATE_URL = STATE_ROUTE.replace(/^\//, '');
 export const STORE_URL = STORE_ROUTE.replace(/^\//, '');
+export const RECONNECT_URL = RECONNECT_ROUTE.replace(/^\//, '');
 
 export async function fetchState(refresh: boolean, signal?: AbortSignal): Promise<BridgeStateView> {
   const response = await fetch(`${STATE_URL}${refresh ? '?refresh=1' : ''}`, {
@@ -16,6 +17,29 @@ export async function fetchState(refresh: boolean, signal?: AbortSignal): Promis
   if (response.status === 404) throw new Error('插件后台尚未加载新版本，请重启 DSH 后再试。');
   if (!response.ok) throw new Error(`插件状态读取失败（HTTP ${response.status}）。`);
   return await response.json() as BridgeStateView;
+}
+
+/** Ask the Host to rebuild the WeCom connection with a fresh client. */
+export async function reconnectBot(): Promise<ReconnectResponse> {
+  let response: Response;
+  try {
+    response = await fetch(RECONNECT_URL, { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    return { ok: false, error: '无法连接插件后台，请确认 DSH 仍在运行。' };
+  }
+  if (response.status === 401 || response.status === 403) return { ok: false, error: 'DSH 登录已失效，请刷新页面。' };
+  if (response.status === 404) return { ok: false, error: '插件后台尚未加载新版本，请重启 DSH 后再试。' };
+  let body: Partial<ReconnectResponse> | undefined;
+  try {
+    body = await response.json() as Partial<ReconnectResponse>;
+  } catch {
+    body = undefined;
+  }
+  if (!response.ok || !body?.ok) {
+    const error = typeof body?.error === 'string' && body.error ? body.error : `重新连接失败（HTTP ${response.status}）。`;
+    return { ok: false, error };
+  }
+  return { ok: true };
 }
 
 /** Apply group/member edits immediately; the Host answers with the fresh table. */

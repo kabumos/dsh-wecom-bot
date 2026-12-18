@@ -123,7 +123,10 @@ const STATE = {
 /** The sample page with part of the store's settings block replaced. */
 const withSettings = patch => ({ ...STATE, settings: { ...STATE.settings, ...patch } });
 
-function mount({ stored = {}, secretConfigured = true, state = STATE, postError, postGate, navigation = true } = {}) {
+function mount({
+  stored = {}, secretConfigured = true, state = STATE, postError, postGate, navigation = true,
+  reconnectResult = { ok: true }, reconnectGate,
+} = {}) {
   let current = state;
   let entry;
   const fetches = [];
@@ -141,6 +144,14 @@ function mount({ stored = {}, secretConfigured = true, state = STATE, postError,
       fetches.push({ url, options });
       let body = current;
       if (options?.method === 'POST') {
+        if (typeof url === 'string' && url.includes('wecom-bot/reconnect')) {
+          if (reconnectGate) await reconnectGate;
+          return {
+            ok: reconnectResult.ok !== false,
+            status: reconnectResult.ok === false ? 422 : 200,
+            json: async () => reconnectResult,
+          };
+        }
         if (postGate) await postGate;
         if (postError) return { ok: false, status: 422, json: async () => ({ ok: false, error: postError }) };
         const ops = JSON.parse(options.body).ops;
@@ -242,6 +253,46 @@ test('registers on the bundle homepage slot with the static module format', () =
   assert.deepEqual({ ...harness.registration.options }, { name: 'plugins.bundle.config', key: 'dsh-wecom-bot' });
   assert.equal(harness.registration.component({ view: 'summary' }), null);
   assert.equal(harness.style.length, 1, 'stylesheet inserted once');
+});
+
+test('连接 shows 重新连接 before 编辑 only while the connection is unhealthy, and it triggers a reconnect without editing the Config', async () => {
+  const online = mount({ stored: { botId: 'bot' } });
+  let renderer = await render(online);
+  assert.equal(renderer.root.findAll(node => node.type === 'button' && node.props['aria-label'] === '重新连接').length, 0);
+  assert.ok(buttonByLabel(renderer.root, '编辑连接'));
+
+  const offlineState = { ...STATE, connection: { phase: 'offline', since: Date.now() - 60_000, detail: '多次重连失败，已停止重连' } };
+  const harness = mount({ state: offlineState, stored: { botId: 'bot' } });
+  renderer = await render(harness);
+  const buttons = renderer.root.findAll(node => node.type === 'button').map(node => node.props['aria-label']);
+  assert.ok(buttons.indexOf('重新连接') < buttons.indexOf('编辑连接'), '重新连接 sits left of 编辑');
+  await act(async () => { buttonByLabel(renderer.root, '重新连接').props.onClick(); await new Promise(resolve => setImmediate(resolve)); });
+  const call = harness.fetches.find(item => item.url.includes('wecom-bot/reconnect'));
+  assert.ok(call, 'the button posts to the reconnect route');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(harness.mutations.length, 0, 'reconnecting never rewrites the plugin Config');
+  assert.ok(harness.fetches.some(item => item.url.includes('wecom-bot/state') && item.url.includes('refresh=1')), 'the status is re-read');
+  for (const phase of ['reconnecting', 'displaced', 'error']) {
+    const other = mount({ state: { ...STATE, connection: { phase, since: Date.now() } }, stored: { botId: 'bot' } });
+    const otherRenderer = await render(other);
+    assert.ok(buttonByLabel(otherRenderer.root, '重新连接'), `${phase} shows 重新连接`);
+  }
+  for (const phase of ['connecting', 'unconfigured', 'invalid']) {
+    const other = mount({ state: { ...STATE, connection: { phase, since: Date.now() } }, stored: { botId: 'bot' } });
+    const otherRenderer = await render(other);
+    assert.equal(otherRenderer.root.findAll(node => node.type === 'button' && node.props['aria-label'] === '重新连接').length, 0, `${phase} hides 重新连接`);
+  }
+});
+
+test('a failed 重新连接 shows the Host error beside the status', async () => {
+  const harness = mount({
+    stored: { botId: 'bot' },
+    state: { ...STATE, connection: { phase: 'offline', since: Date.now() - 60_000 } },
+    reconnectResult: { ok: false, error: '读取 DSH 凭据失败' },
+  });
+  const renderer = await render(harness);
+  await act(async () => { buttonByLabel(renderer.root, '重新连接').props.onClick(); await new Promise(resolve => setImmediate(resolve)); });
+  assert.ok(text(renderer.toJSON()).includes('读取 DSH 凭据失败'));
 });
 
 test('the page shows five sections and keeps every group collapsed until it is clicked', async () => {

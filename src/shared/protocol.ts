@@ -14,6 +14,8 @@ export const DEFAULT_SECRET_REF = 'WECOM_BOT_SECRET';
 export const STATE_ROUTE = '/api/wecom-bot/state';
 /** Authenticated Connection Fetch route that applies settings/group/member edits. */
 export const STORE_ROUTE = '/api/wecom-bot/store';
+/** Authenticated Connection Fetch route that rebuilds the WeCom connection on demand. */
+export const RECONNECT_ROUTE = '/api/wecom-bot/reconnect';
 /** Directory below the DSH home that holds this plugin's own data. */
 export const PLUGIN_HOME_DIRECTORY = 'wecom-bot';
 /** The plugin's own Workspace directory, below {@link PLUGIN_HOME_DIRECTORY}. */
@@ -532,4 +534,10 @@ export interface BridgeStateView {
   /** Non-fatal setup problems worth showing on the page. */
   readonly notices: readonly string[];
   readonly journal: JournalInfo;
+}
+
+/** Answer of a `POST /api/wecom-bot/reconnect`: whether a fresh connection was started. */
+export interface ReconnectResponse {
+  readonly ok: boolean;
+  readonly error?: string;
 }
