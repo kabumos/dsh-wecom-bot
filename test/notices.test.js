@@ -8,6 +8,7 @@ import {
   nothingToCompactText, pickerSummaryText, promptFailedNotice, questionNotice, quotePointer, retiredCommandText, reviewNotice,
   sessionPickerCard, sessionPickerText, sessionSwitchedText, questionAccessRefusalText, routingChangedText,
   sessionNoticeFooter, turnCompleteNotice, unauthorizedText, workspacePickerCard, workspacePickerText,
+  fileNoticeCard, fileRejectedCard, fileSubmittedNotice,
 } from '../dist/host/bridge/notices.js';
 
 /**
@@ -523,4 +524,34 @@ test('a dropdown card starts every question on 请选择, so an untouched one is
   assert.match(lines.at(-1), /^自己写答案：/, 'so the last line is never the one that is lost');
   assert.equal(chosenOptions(undefined), undefined);
   assert.equal(chosenOptions({}), undefined);
+});
+
+test('the file upload card states the limit and repeats static risk hints', () => {
+  const card = fileNoticeCard('report.pdf', 2048, []);
+  assert.equal(card.card_type, 'text_notice');
+  assert.match(card.main_title.title, /收到文件/);
+  const rows = Object.fromEntries(card.horizontal_content_list.map(row => [row.keyname, row.value]));
+  assert.equal(rows['文件'], 'report.pdf');
+  assert.equal(rows['大小'], '2.0 KB');
+  assert.match(rows['上传限制'], /单文件不超过 20 MB/);
+  assert.match(rows['安全检查'], /简单静态检查/);
+
+  const risky = fileNoticeCard('invoice.pdf', 66, ['文件实际内容是可执行程序（PE 可执行程序（Windows）），却使用了 .pdf 扩展名。']);
+  assert.match(risky.main_title.title, /有风险提示/);
+  assert.match(risky.sub_title_text, /可执行程序/);
+  assert.match(risky.main_title.desc, /不要让 AI 或本机执行文件/);
+
+  const fallback = fileSubmittedNotice('会话', { name: 'invoice.pdf', risks: ['风险一', '风险二'] });
+  assert.match(fallback, /已提交给 DSH/);
+  assert.match(fallback, /含 1 个文件：invoice\.pdf/);
+  assert.match(fallback, /安全提示/);
+  assert.match(fallback, /风险二/);
+
+  const rejected = fileRejectedCard('文件超过大小上限（20.0 MB）。', 'big.pdf', 21 * 1024 * 1024);
+  assert.match(rejected.main_title.title, /无法提交文件/);
+  assert.match(rejected.main_title.desc, /超过大小上限/);
+  const rejectedRows = Object.fromEntries(rejected.horizontal_content_list.map(row => [row.keyname, row.value]));
+  assert.equal(rejectedRows['文件'], 'big.pdf');
+  assert.equal(rejectedRows['大小'], '21.0 MB');
+  assert.match(rejectedRows['上传限制'], /20 MB/);
 });

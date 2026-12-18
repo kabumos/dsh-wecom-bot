@@ -164,6 +164,7 @@ export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = [
 export function fakeHost({
   sessions, workspaces, archived = [], pinned = [], defaultModel, compactResult, compactError,
   compactScope = 'preset', sessionTitle = true, permissionPresets = true, permissionError,
+  fileUploads = true,
 } = {}) {
   const handlers = new Map();
   const prompts = [];
@@ -177,6 +178,7 @@ export function fakeHost({
   const renames = [];
   const titleRefreshes = [];
   const liveAgents = new Map();
+  const uploadedFiles = [];
   const compacted = compactResult === undefined
     ? { compactionId: 'c1', summarySeq: 30, shadowedSeqs: [1, 2, 3], shadowedTokenCount: 1234 }
     : compactResult;
@@ -229,6 +231,18 @@ export function fakeHost({
       return { title: '自动标题' };
     },
   };
+  const fileUploadService = {
+    async uploadStream(request) {
+      const chunks = [];
+      for await (const chunk of request.data) chunks.push(Buffer.from(chunk));
+      const buffer = Buffer.concat(chunks);
+      uploadedFiles.push({ sessionId: request.sessionId, name: request.name, bytes: buffer.length });
+      return {
+        receiptId: `receipt-${uploadedFiles.length}`,
+        file: { name: request.name, bytes: buffer.length },
+      };
+    },
+  };
   // Every Session this fake creates is live, exactly like the real store's.
   const liveSessions = new Map();
   const sessionStore = { get: id => liveSessions.get(id) };
@@ -240,6 +254,7 @@ export function fakeHost({
   const ctx = {
     handlers, prompts, cancels, listCalls, creates, selections, defaultSaves, compactions,
     agentResolutions, renames, titleRefreshes, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
+    uploadedFiles, fileUploadService,
     on(name, fn) { handlers.set(name, fn); return () => { if (handlers.get(name) === fn) handlers.delete(name); }; },
     get(name) {
       if (name === 'workspaceRegistry') return registry;
@@ -248,6 +263,7 @@ export function fakeHost({
       if (name === 'sessions') return sessionStore;
       if (name === 'permissionPresets') return permissionPresets ? permissionService : undefined;
       if (name === 'sessionTitle') return sessionTitle === false ? undefined : titleService;
+      if (name === 'fileUploads') return fileUploads ? fileUploadService : undefined;
       if (name === 'agentPresets') {
         // The real registry reads a service out of the agent's mounted preset.
         return {
@@ -310,7 +326,7 @@ export function fakeHost({
 }
 
 let counter = 0;
-export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot', msgtype = 'text', quote, mixed, imageUrl } = {}) {
+export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot', msgtype = 'text', quote, mixed, imageUrl, fileUrl } = {}) {
   const msgid = id ?? `m${++counter}`;
   return {
     cmd: 'aibot_msg_callback',
@@ -322,7 +338,8 @@ export function frame(content, { chat = 'alice', user = 'alice', id, bot = 'bot'
       from: { userid: user },
       response_url: 'https://example.invalid/secret-callback',
       ...(msgtype === 'text' ? { text: { content } }
-        : msgtype === 'image' ? { image: { url: imageUrl ?? 'https://example.invalid/img', aeskey: 'k' } } : {}),
+        : msgtype === 'image' ? { image: { url: imageUrl ?? 'https://example.invalid/img', aeskey: 'k' } }
+          : msgtype === 'file' ? { file: { url: fileUrl ?? 'https://example.invalid/file', aeskey: 'k' } } : {}),
       ...(mixed ? { mixed } : {}),
       ...(quote !== undefined ? { quote: { msgtype: 'text', text: { content: quote } } } : {}),
     },
@@ -348,6 +365,7 @@ export const baseSettings = {
   botId: 'bot', secretRef: 'WECOM_BOT_SECRET', wsUrl: '',
   adminUserIds: [], adminBroadcastMuted: [], adminWorkspaces: [],
   answerTimeoutMs: 1000, approvalTimeoutMs: 1_800_000, remoteApprovals: false,
+  fileUploadCardEnabled: true,
 };
 
 /** A routing store plus the standard services every Host test needs. */

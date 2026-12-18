@@ -6,6 +6,7 @@ import type { OperableGroup, OperableSession, SessionDescription } from './direc
 import type { WorkspaceOption } from '../../shared/protocol.js';
 import { ADMIN_CARD_TTL_MS, PICKER_BUTTON_LIMIT, PICKER_LIST_LIMIT, PICKER_PAGE_SIZE, pickerPages, type AdminCardOutcome } from './admin-actions.js';
 import { APPROVE_BUTTON, DENY_BUTTON, CHECKBOX_KEY, CANCEL_BUTTON, MAX_CARD_BUTTONS, MAX_CHECKBOX_OPTIONS, MAX_SELECT_OPTIONS, MAX_SELECT_QUESTIONS, OTHER_ID, PLACEHOLDER_OPTION, SETTLED_BUTTON, SUBMIT_BUTTON, adminTaskId, approvalTaskId, optionButton, questionKey, questionTaskId } from './cards.js';
+import { formatFileSize, MAX_INBOUND_FILE_BYTES } from './files.js';
 import {
   byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, oneLine, sessionCode, sessionToken, shortId,
 } from './format.js';
@@ -902,6 +903,57 @@ export function approvalWaitingNotice(sessionTitle: string | null, request: Appr
 const CARD_ACTION = { type: 1 as const, url: 'https://work.weixin.qq.com/' };
 
 /**
+ * A plain informational card shown when a file arrives. It names the file,
+ * states the upload limit and repeats only the static-check risks; it never
+ * pretends to be an antivirus result. The file has already been staged for
+ * the Session when this is sent.
+ */
+export function fileNoticeCard(name: string, bytes: number, risks: readonly string[]): TemplateCard {
+  const risky = risks.length > 0;
+  const limitMb = Math.round(MAX_INBOUND_FILE_BYTES / 1024 / 1024);
+  const summary = risky
+    ? `发现风险：${risks.slice(0, 2).join('；')}${risks.length > 2 ? ` 等 ${risks.length} 项` : ''}`
+    : '未发现明显风险，但仍请确认来源可信。';
+  return {
+    card_type: 'text_notice',
+    card_action: CARD_ACTION,
+    main_title: {
+      title: risky ? '⚠️ 收到文件（有风险提示）' : '📎 收到文件',
+      desc: cardText(
+        risky
+          ? '已提交给 DSH；请先确认来源，不要让 AI 或本机执行文件。'
+          : '已提交给 DSH；AI 只读取内容，不会执行文件。',
+        96,
+      ),
+    },
+    sub_title_text: cardText(summary, 300),
+    horizontal_content_list: [
+      { keyname: '文件', value: cardText(name, 72) },
+      { keyname: '大小', value: formatFileSize(bytes) },
+      { keyname: '上传限制', value: `仅单聊 · 单文件不超过 ${limitMb} MB` },
+      { keyname: '安全检查', value: '仅做简单静态检查，不能保证绝对安全' },
+    ],
+  };
+}
+
+/** The upload card's counterpart when the file was refused or could not be staged. */
+export function fileRejectedCard(error: string, name?: string, bytes?: number): TemplateCard {
+  const limitMb = Math.round(MAX_INBOUND_FILE_BYTES / 1024 / 1024);
+  return {
+    card_type: 'text_notice',
+    card_action: CARD_ACTION,
+    main_title: { title: '⚠️ 无法提交文件', desc: cardText(error, 120) },
+    sub_title_text: '文件没有提交给 AI；请按下面的限制处理后重试。',
+    horizontal_content_list: [
+      ...(name ? [{ keyname: '文件', value: cardText(name, 72) }] : []),
+      ...(typeof bytes === 'number' ? [{ keyname: '大小', value: formatFileSize(bytes) }] : []),
+      { keyname: '上传限制', value: `仅单聊 · 单文件不超过 ${limitMb} MB` },
+      { keyname: '安全提示', value: '程序不会执行文件，请只上传可信来源的内容' },
+    ],
+  };
+}
+
+/**
  * The approval as a card with 「批准 / 拒绝」 buttons.
  *
  * The nonce travels in `task_id`, so a click resolves exactly the request that
@@ -1066,4 +1118,21 @@ export function promptFailedNotice(sessionId: string, sessionTitle: string | nul
     '> DSH 未接受这条消息，请到 DSH 页面查看详情后重试。',
     quotePointer(sessionId),
   ].join('\n');
+}
+
+/** Text fallback / the message when the upload card is switched off. */
+export function fileSubmittedNotice(
+  sessionTitle: string | null,
+  file: { readonly name: string; readonly risks: readonly string[] },
+): string {
+  const lines = [
+    `${title('🚀', '已提交给 DSH')} · ${sessionLabel(sessionTitle)}（含 1 个文件：${inline(file.name, 80)}）`,
+    '> AI 只读取文件内容，不会运行文件；请确认来源可信。',
+  ];
+  if (file.risks.length) {
+    lines.push('', title('⚠️', '安全提示'));
+    for (const risk of file.risks.slice(0, 3)) lines.push(`- ${inline(risk, 180)}`);
+    if (file.risks.length > 3) lines.push(`- 另有 ${file.risks.length - 3} 项静态检查提示，请谨慎处理。`);
+  }
+  return lines.join('\n');
 }

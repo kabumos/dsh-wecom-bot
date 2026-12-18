@@ -23,8 +23,10 @@ export function AdminSection({ state, disabled, onChanged }: {
   const storedIds = state?.settings?.adminUserIds ?? [];
   const storedMuted = state?.settings?.adminBroadcastMuted ?? [];
   const storedScope = state?.settings?.adminWorkspaces ?? [];
+  const storedFileNotice = state?.settings?.fileUploadCardEnabled !== false;
   const [draft, setDraft] = useState(() => ({
     adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope],
+    fileUploadCardEnabled: storedFileNotice,
   }));
   const [picking, setPicking] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
@@ -39,9 +41,12 @@ export function AdminSection({ state, disabled, onChanged }: {
   // Rebase on the store's copy whenever its values move — keyed by the values,
   // not by the polled object, so a poll repeating what this card already shows
   // cannot undo an optimistic click while its write is in flight.
-  const storedKey = `${storedIds.join('\u0000')}\u0001${storedMuted.join('\u0000')}\u0001${storedScope.join('\u0000')}`;
+  const storedKey = `${storedIds.join('\u0000')}\u0001${storedMuted.join('\u0000')}\u0001${storedScope.join('\u0000')}\u0001${storedFileNotice ? '1' : '0'}`;
   useEffect(() => {
-    setDraft({ adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope] });
+    setDraft({
+      adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope],
+      fileUploadCardEnabled: storedFileNotice,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the three lists
   }, [storedKey]);
 
@@ -51,11 +56,14 @@ export function AdminSection({ state, disabled, onChanged }: {
    * change. Only the array that moved is part of the patch.
    */
   const apply = async (patch: Partial<{
-    adminUserIds: string[]; adminBroadcastMuted: string[]; adminWorkspaces: string[];
+    adminUserIds: string[]; adminBroadcastMuted: string[]; adminWorkspaces: string[]; fileUploadCardEnabled: boolean;
   }>): Promise<void> => {
     setDraft(current => ({ ...current, ...patch }));
     if (!(await save.save(patch))) {
-      setDraft({ adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope] });
+      setDraft({
+        adminUserIds: [...storedIds], adminBroadcastMuted: [...storedMuted], adminWorkspaces: [...storedScope],
+        fileUploadCardEnabled: storedFileNotice,
+      });
     }
   };
 
@@ -75,6 +83,19 @@ export function AdminSection({ state, disabled, onChanged }: {
     >
       {routing.error && <Notice tone="error">{routing.error}</Notice>}
       {save.error && <Notice tone="error">{save.error}</Notice>}
+
+      <div className="wcb-switch-row">
+        <Switch
+          checked={draft.fileUploadCardEnabled}
+          disabled={busy}
+          label="收到文件时显示上传提示卡片"
+          onChange={next => { void apply({ fileUploadCardEnabled: next }); }}
+        />
+        <span>{draft.fileUploadCardEnabled ? '收到文件时显示上传提示卡片' : '不显示上传提示卡片'}</span>
+      </div>
+      <p className="wcb-hint">
+        卡片会说明文件大小、单文件 20 MB 的上传限制和简单静态检查结果；默认开启。关闭后仍会发送已提交提示，并在发现风险时给出警告。
+      </p>
 
       {draft.adminUserIds.length === 0 ? (
         <p className="wcb-empty-line">还没有管理员：没有人可以切换会话、审批工具调用或接收其他会话的通知。</p>
