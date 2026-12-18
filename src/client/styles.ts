@@ -76,6 +76,29 @@ export const STYLES = /* css */ `
   vertical-align: middle;
 }
 .wcb-session-owner-hover { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+/* Assistant-message action row: send this reply to WeCom. Styled like DSH's
+   own action icons (ui-chat MessageIconActions) so it matches its siblings. */
+.wcb-share-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 6px; border: none; border-radius: var(--dsw-radius-sm);
+  background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer;
+}
+.wcb-share-action svg {
+  flex: none;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+}
+.wcb-share-action:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+.wcb-share-action:disabled { cursor: default; opacity: .4; }
+.wcb-share-status {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px; line-height: 20px;
+}
 
 /* Notices: DSH's inline warning surface. */
 .wcb-notices { display: flex; flex-direction: column; gap: 8px; }

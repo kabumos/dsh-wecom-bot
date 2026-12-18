@@ -509,6 +509,192 @@ test('an administrator who turns off broadcasts stops receiving other Sessions n
   h.stop();
 });
 
+test('every person decides their own notices: 完全不接收 silences own session and broadcasts, manual share still works', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  const first = await h.endTurn('session-created-1', { text: '默认的结果' });
+  assert.deepEqual(first, ['alice', 'root'], '默认全部接收：绑定成员与广播管理员都收到');
+
+  await h.store.setNotifyMode('alice', 'none');
+  const onlyRoot = await h.endTurn('session-created-1', { text: '成员静音后的结果' });
+  assert.deepEqual(onlyRoot, ['root'], 'alice 设为完全不接收后，连自己绑定的会话结果也不收');
+
+  await h.store.setNotifyMode('root', 'none');
+  const none = await h.endTurn('session-created-1', { text: '管理员也静音后的结果' });
+  assert.deepEqual(none, [], '管理员设为完全不接收后，不再收广播');
+
+  const share = await h.bridge.shareReply('session-created-1', '手动分享');
+  assert.deepEqual(share, { ok: true, sentTo: 'alice' });
+  await settle();
+  assert.equal(sentChats(h).at(-1), 'alice', '手动分享不受个人通知偏好限制');
+  assert.ok(h.client.sends.at(-1).body.markdown.content.includes('手动分享'));
+  h.stop();
+});
+
+test('部分接收 keeps questions and approvals (even own bound session), drops results and errors', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  await h.store.setNotifyMode('alice', 'interactive');
+  await h.store.setNotifyMode('root', 'interactive');
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '结果' }), [], '本轮结果不推');
+  assert.deepEqual(await h.bridge.onSessionError('session-created-1'), [], '会话错误不推');
+  assert.deepEqual(sentChats(h), []);
+
+  let delegated = 0;
+  const ask = h.bridge.onQuestion({
+    agent: { id: 'session-created-1' },
+    questions: [{ id: 'choice', question: '继续吗？', options: [{ label: '是' }, { label: '否' }] }],
+  }, async () => { delegated++; return { answers: [] }; });
+  await settle();
+  const questions = h.client.sends.filter(send => send.body.template_card?.task_id?.startsWith('qst_'));
+  assert.deepEqual(questions.map(send => send.chat).sort(), ['alice', 'root'], '问答卡片仍发给双方');
+
+  let fallback = 0;
+  const pending = h.bridge.onApproval({ agent: { id: 'session-created-1' }, toolName: 'bash' }, async () => {
+    fallback++;
+    return 'unavailable';
+  });
+  await settle();
+  const approval = h.client.sends.find(send => send.body.template_card?.task_id?.startsWith('apv_'));
+  assert.ok(approval, '审批卡片仍然发送');
+  assert.equal(approval.chat, 'root');
+  assert.ok(h.client.sends.some(send => send.chat === 'alice' && /权限请求|等待管理员/.test(send.body.markdown?.content ?? ''))
+    || h.client.sends.some(send => send.chat === 'alice' && send.body.template_card), '成员收到审批提示或卡片');
+
+  h.stop();
+  await ask;
+  assert.equal(await pending, 'unavailable');
+  assert.equal(delegated, 1, 'the unanswered question falls back to DSH once');
+  assert.equal(fallback, 1, 'the unanswered approval falls back to DSH once');
+});
+
+test('/notify shows a card in a private chat and saves the chosen mode, text fallback works', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('/notify', { chat: 'alice', user: 'alice' });
+  const card = lastCard(h);
+  assert.ok(card, '/notify replies with a preference card');
+  assert.match(card.task_id, /^ntf_/);
+  assert.match(card.main_title.title, /通知偏好/);
+  assert.match(card.main_title.desc, /全部接收/, 'shows the current default');
+  assert.deepEqual(card.button_list.map(button => button.text), ['全部接收', '部分接收', '完全不接收', '取消']);
+  h.client.emit('event.template_card_event', cardClick(card.task_id, 'opt_1', { chat: 'root', user: 'root' }));
+  await settle();
+  assert.equal(h.store.notifyMode('alice'), 'all', 'a tap from someone else does not change alice');
+  h.client.emit('event.template_card_event', cardClick(card.task_id, 'opt_1', { chat: 'alice', user: 'alice' }));
+  await until(() => h.store.notifyMode('alice') === 'interactive');
+  await until(() => h.client.cardUpdates.some(update => /已设为/.test(update.card.main_title.title)));
+  await h.send('/notify 2', { chat: 'alice', user: 'alice' });
+  assert.equal(h.store.notifyMode('alice'), 'interactive');
+  assert.match(lastReply(h), /部分接收/);
+  await h.send('/notify 3', { chat: 'alice', user: 'alice' });
+  assert.equal(h.store.notifyMode('alice'), 'none');
+  await h.send('/notify 1', { chat: 'alice', user: 'alice' });
+  assert.equal(h.store.notifyMode('alice'), 'all', 'all is the default and removes the stored entry');
+
+  // A group chat has no personal preference.
+  await h.authorize('group', 'group-1');
+  await h.send('/notify', { chat: 'group-1', user: 'alice' });
+  assert.match(lastReply(h), /请在单聊设置通知偏好/);
+  assert.equal(h.store.notifyMode('alice'), 'all');
+  h.stop();
+});
+
+test('a share chooses one recipient: bound owner directly, a picker for several bindings or none', async () => {
+  const h = await harness({ adminUserIds: ['root', 'boss'] }, {
+    workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1'] }],
+  }, { members: [
+    ['user', 'alice', { label: '爱丽丝' }],
+    ['user', 'bob', { label: '鲍勃' }],
+    ['user', 'root', { label: '管理员甲' }],
+    ['group', 'group-1'],
+  ] });
+  h.client.emit('authenticated');
+
+  // No binding: every authorized principal plus every administrator, admins marked.
+  const unbound = await h.bridge.shareReply('s1', '网页回复');
+  assert.deepEqual(unbound, {
+    ok: false, needsRecipient: true,
+    candidates: [
+      { kind: 'user', id: 'alice', label: '爱丽丝', admin: false },
+      { kind: 'user', id: 'bob', label: '鲍勃', admin: false },
+      { kind: 'user', id: 'root', label: '管理员甲', admin: true },
+      { kind: 'user', id: 'boss', label: 'boss', admin: true },
+      { kind: 'group', id: 'group-1', label: 'group-1', admin: false },
+    ],
+  });
+  assert.deepEqual(sentChats(h), [], 'nothing is sent before a recipient is chosen');
+
+  const toBob = await h.bridge.shareReply('s1', '网页回复', { kind: 'user', id: 'bob' });
+  assert.deepEqual(toBob, { ok: true, sentTo: '鲍勃' });
+  await settle();
+  assert.deepEqual(sentChats(h), ['bob'], 'only the chosen member receives it');
+  const memberText = h.client.sends[0].body.markdown.content;
+  assert.ok(memberText.includes('网页回复'));
+  assert.equal(memberText.includes('定位码'), false, 'a member gets no quote pointer or footer');
+  assert.equal(memberText.includes('引用'), false);
+
+  const toAdmin = await h.bridge.shareReply('s1', '给管理员', { kind: 'user', id: 'root' });
+  assert.deepEqual(toAdmin, { ok: true, sentTo: '管理员甲' });
+  await settle();
+  assert.equal(sentChats(h).at(-1), 'root');
+  assert.ok(h.client.sends.at(-1).body.markdown.content.includes('定位码'),
+    'an administrator can still quote the share to continue the Session');
+
+  const stranger = await h.bridge.shareReply('s1', '不该发出', { kind: 'user', id: 'mallory' });
+  assert.deepEqual(stranger, { ok: false, error: '这个收件人不能接收该会话的分享，请重新选择。' });
+  await settle();
+  assert.equal(sentChats(h).includes('mallory'), false);
+
+  // One bound owner: direct send, no picker and no broadcast to administrators.
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  const direct = await h.bridge.shareReply('session-created-1', '直接给绑定人');
+  assert.deepEqual(direct, { ok: true, sentTo: '爱丽丝' });
+  await settle();
+  assert.equal(sentChats(h).at(-1), 'alice', 'only the bound owner receives the share');
+  assert.equal(h.client.sends.at(-1).body.markdown.content.includes('定位码'), false);
+
+  // Several bindings on one Session: choose one of the bound chats only.
+  await h.store.update('user:bob', { sessionId: 'session-created-1' });
+  const several = await h.bridge.shareReply('session-created-1', '多人绑定');
+  assert.equal(several.ok, false);
+  assert.equal(several.needsRecipient, true);
+  assert.deepEqual(several.candidates.map(candidate => candidate.id), ['alice', 'bob']);
+  const toBoundBob = await h.bridge.shareReply('session-created-1', '给鲍勃', { kind: 'user', id: 'bob' });
+  assert.deepEqual(toBoundBob, { ok: true, sentTo: '鲍勃' });
+  await settle();
+  assert.equal(sentChats(h).at(-1), 'bob');
+
+  // A group chat bound to the Session receives it directly.
+  await h.store.update('group:group-1', { sessionId: 's-group' });
+  const toGroup = await h.bridge.shareReply('s-group', '群里分享');
+  assert.deepEqual(toGroup, { ok: true, sentTo: 'group-1' });
+  await settle();
+  assert.equal(sentChats(h).at(-1), 'group-1');
+  h.stop();
+});
+
+test('a share with only one person in the settings goes straight to that person, never offering group chats', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {
+    workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1'] }],
+  }, { members: [['group', 'group-1', { label: '他的群' }]] });
+  h.client.emit('authenticated');
+  const direct = await h.bridge.shareReply('s1', '本地单人分享');
+  assert.deepEqual(direct, { ok: true, sentTo: 'root' },
+    'one person and a group binding: the person is chosen directly, no picker');
+  await settle();
+  assert.deepEqual(sentChats(h), ['root']);
+  assert.equal(h.client.sends[0].body.markdown.content.includes('他的群'), false);
+
+  const refused = await h.bridge.shareReply('s1', '不该发给群', { kind: 'group', id: 'group-1' });
+  assert.deepEqual(refused, { ok: false, error: '这个收件人不能接收该会话的分享，请重新选择。' });
+  await settle();
+  assert.equal(sentChats(h).includes('group-1'), false);
+  h.stop();
+});
+
 test('a muted administrator still receives their own Session, selected Session and system notices', async () => {
   const h = await harness({ adminUserIds: ['root'], adminBroadcastMuted: ['root'] }, {
     workspaces: [{ id: 'w1', path: '/w/alpha', title: 'Alpha', sessionIds: ['s1'] }],

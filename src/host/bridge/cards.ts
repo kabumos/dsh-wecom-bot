@@ -41,6 +41,8 @@ const TASK_PREFIX = 'apv_';
 const QUESTION_PREFIX = 'qst_';
 /** The `task_id` prefix of an administrator's Workspace/Session picker card. */
 const ADMIN_PREFIX = 'adm_';
+/** The `task_id` prefix of a person's `/notify` preference card. */
+const NOTIFY_PREFIX = 'ntf_';
 
 /**
  * WeCom echoes `task_id` on every click, so the nonce travels with the card.
@@ -59,13 +61,18 @@ export function adminTaskId(nonce: string): string {
   return `${ADMIN_PREFIX}${nonce}`;
 }
 
+/** A `task_id` for one person's `/notify` preference card. */
+export function notifyTaskId(nonce: string): string {
+  return `${NOTIFY_PREFIX}${nonce}`;
+}
+
 export function optionButton(index: number): string {
   return `${OPTION_PREFIX}${index}`;
 }
 
 export interface CardEvent {
   /** Which request the card belongs to; undefined for a card this plugin did not send. */
-  readonly kind?: 'approval' | 'question' | 'admin';
+  readonly kind?: 'approval' | 'question' | 'admin' | 'notify';
   /** Which button was tapped; undefined for a card this plugin did not send. */
   readonly action?: 'approve' | 'deny' | 'option' | 'submit' | 'other' | 'cancel';
   /** For a question or administrator card, the 0-based index of the tapped option. */
@@ -113,13 +120,15 @@ export function parseCardEvent(frame: WsFrame | undefined): CardEvent {
   const kind = id.startsWith(TASK_PREFIX) ? 'approval'
     : id.startsWith(QUESTION_PREFIX) ? 'question'
       : id.startsWith(ADMIN_PREFIX) ? 'admin'
-        : undefined;
+        : id.startsWith(NOTIFY_PREFIX) ? 'notify'
+          : undefined;
   // `<prefix><nonce>` for the first chat, `<prefix><nonce>_<n>` for the others (see `notify`);
   // a nonce never contains an underscore.
   const prefixLength = kind === 'approval' ? TASK_PREFIX.length
     : kind === 'question' ? QUESTION_PREFIX.length
       : kind === 'admin' ? ADMIN_PREFIX.length
-        : id.length;
+        : kind === 'notify' ? NOTIFY_PREFIX.length
+          : id.length;
   const nonce = id.slice(prefixLength).split('_')[0]!;
   // A button only means something on the kind of card that carries it.
   let action: CardEvent['action'];
@@ -128,7 +137,7 @@ export function parseCardEvent(frame: WsFrame | undefined): CardEvent {
   let chosen: Record<string, number | typeof OTHER_ID | undefined> | undefined;
   let other = false;
   if (kind === 'approval') action = key === APPROVE_BUTTON ? 'approve' : key === DENY_BUTTON ? 'deny' : undefined;
-  if ((kind === 'question' || kind === 'admin') && typeof key === 'string' && /^opt_\d{1,2}$/.test(key)) {
+  if ((kind === 'question' || kind === 'admin' || kind === 'notify') && typeof key === 'string' && /^opt_\d{1,2}$/.test(key)) {
     action = 'option';
     option = Number(key.slice(OPTION_PREFIX.length));
   }
@@ -140,7 +149,7 @@ export function parseCardEvent(frame: WsFrame | undefined): CardEvent {
     chosen = chosenOptions(items);
     other = tickedOther(items);
   }
-  if (kind === 'admin' && key === CANCEL_BUTTON) action = 'cancel';
+  if ((kind === 'admin' || kind === 'notify') && key === CANCEL_BUTTON) action = 'cancel';
   return { ...(kind ? { kind } : {}), ...(action ? { action } : {}), ...(option !== undefined ? { option } : {}), ...(selected ? { selected } : {}), ...(chosen ? { chosen } : {}), ...(other ? { other } : {}), nonce, taskId: id, userId, chatId };
 }
 
