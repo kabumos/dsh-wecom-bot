@@ -1,5 +1,5 @@
 /**
- * Browser half of the WeCom Bot plugin: the plugin homepage.
+ * Browser half of the WeCom Bot plugin: its own page in DSH's Settings panel.
  *
  * The DSH Web shell loads `dist/client.js`, a CommonJS bundle wrapped in
  * `window.__ModuleLoader__.load({ id, factory })` by scripts/build-client.mjs.
@@ -7,8 +7,9 @@
  * stay external: the shell supplies them through the factory's `require`.
  *
  * Module map (src/client):
- *   index.tsx        registration on the `plugins.bundle.config` slot
- *                    (+ the assistant-actions share button)
+ *   index.tsx        registration on the `settings.section` slot
+ *                    (+ the assistant-actions share button, + display-only
+ *                    Session-list owner notes)
  *   components/      one file per section (连接, 待授权, 用户分组 + 成员表, 管理员,
  *                    高级设置), ui.tsx building blocks, icons.tsx DSH icons by name
  *   hooks.ts         Config form, credential and state-route bindings
@@ -16,14 +17,14 @@
  *   api.ts           state route and credential Remote helpers
  *   styles.ts        theme-token stylesheet
  */
-import { CONFIG_NAMESPACE, PACKAGE_NAME, type ShareRecipient } from '../shared/protocol.ts';
+import { CONFIG_NAMESPACE, type ShareRecipient } from '../shared/protocol.ts';
 import { shareReplyToWecom } from './api.ts';
-import { SettingsPage } from './components/SettingsPage.tsx';
+import { SETTINGS_SECTION_LABEL, SettingsPage } from './components/SettingsPage.tsx';
 import { SessionOwnerHoverMark, SessionOwnerRowMark, type SessionOwnerSlotProps } from './components/SessionOwnerMark.tsx';
 import { createSessionOwnerStore } from './session-owners.ts';
 import { ShareToWecom, type ShareActionProps } from './components/ShareToWecom.tsx';
 import { insertStyles } from './styles.ts';
-import type { ClientContext, ClientRemote, ConfigForms, SessionNavigation, SlotProps, SlotRegistry } from './types.ts';
+import type { ClientContext, ClientRemote, ConfigForms, SessionNavigation, SlotRegistry } from './types.ts';
 
 export const inject = ['slots', 'configForms', 'remote', 'remote.credentials'];
 
@@ -42,23 +43,28 @@ export function apply(ctx: ClientContext): void {
     navigation.openSession(sessionId);
   };
   ctx.effect(() => insertStyles(), 'wecom-bot: styles');
-  // The bundle homepage (not a plugin row) hosts the whole configuration.
-  ctx.effect(() => forms.whileServed([CONFIG_NAMESPACE], () => slots.inject('plugins.bundle.config', () => slots.register(
-    { name: 'plugins.bundle.config', key: PACKAGE_NAME },
-    ({ view }: SlotProps) => (view === 'page' ? <SettingsPage scope={forms.get(CONFIG_NAMESPACE)} remote={remote} onOpenSession={openSession} /> : null),
-  ))), 'wecom-bot: plugin homepage');
+  // One page, listed in DSH's Settings panel. Plugin Manager attaches the
+  // same `settings.section` entry to this bundle's component row; no separate
+  // bundle-config registration is needed.
+  ctx.effect(() => forms.whileServed([CONFIG_NAMESPACE], () => slots.inject('settings.section', () => slots.register(
+    { name: 'settings.section', id: 'wecom-bot', order: 40, label: SETTINGS_SECTION_LABEL },
+    () => <SettingsPage scope={forms.get(CONFIG_NAMESPACE)} remote={remote} onOpenSession={openSession} />,
+  ))), 'wecom-bot: settings section');
   // Display-only owner notes in DSH's Session list. They are read from the
   // authenticated local route and never enter titles, prompts or WeCom messages.
   const owners = createSessionOwnerStore();
   ctx.effect(() => owners.start(), 'wecom-bot: session owner poller');
   const ownerInjected = (): Pick<SessionOwnerSlotProps, 'owners'> => ({ owners });
+  // The browsing region declares the row child slots only when its own
+  // occupant registers, after `sidebar.workspaces` itself exists; inject each
+  // row slot directly so a late declaration is awaited instead of throwing.
   ctx.effect(() => slots.inject('sidebar.workspaces', () => {
-    const disposeRow = slots.register<SessionOwnerSlotProps>({
+    const disposeRow = slots.inject('sidebar.session.row.trailing', () => slots.register<SessionOwnerSlotProps>({
       name: 'sidebar.session.row.trailing', id: 'wecom-bot.owner', order: 50, inject: ownerInjected,
-    }, SessionOwnerRowMark);
-    const disposeHover = slots.register<SessionOwnerSlotProps>({
+    }, SessionOwnerRowMark));
+    const disposeHover = slots.inject('sidebar.session.row.hover', () => slots.register<SessionOwnerSlotProps>({
       name: 'sidebar.session.row.hover', id: 'wecom-bot.owner', order: 50, inject: ownerInjected,
-    }, SessionOwnerHoverMark);
+    }, SessionOwnerHoverMark));
     return () => {
       disposeRow();
       disposeHover();

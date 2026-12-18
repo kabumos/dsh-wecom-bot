@@ -64,6 +64,7 @@ export interface SlotRegistrationOptions {
   readonly key?: string;
   readonly id?: string;
   readonly order?: number;
+  readonly label?: string | (() => string);
   /** Session-scoped slots pass the Session id; root-scoped registrations take no arguments. */
   readonly inject?: (sessionId: string) => unknown;
 }

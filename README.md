@@ -2,7 +2,7 @@
 
 把 **DeepSeek Harness** 接到**企业微信智能机器人**（API 模式 · 长连接）：在企微里给机器人发消息，就是在和 DSH 的会话对话；会话跑完、需要回答或需要审批时，机器人主动推回企微。基于 [`@wecom/aibot-node-sdk`](https://www.npmjs.com/package/@wecom/aibot-node-sdk) 的 WebSocket 长连接，**不需要公网回调地址**。
 
-![插件页面：连接、待授权、用户分组、管理员、高级设置](https://raw.githubusercontent.com/lastorder/dsh-wecom-bot/main/preview/settings.png)
+![设置面板「企业微信机器人」：连接、待授权、用户分组、管理员、高级设置](https://raw.githubusercontent.com/lastorder/dsh-wecom-bot/main/preview/settings.png)
 
 ## 两种用法
 
@@ -18,15 +18,15 @@
 ## 快速开始
 
 1. **安装**：在 DSH「插件」里安装 `dsh-wecom-bot@<版本号>`。**务必写精确版本**——pnpm 11 默认只解析发布满 24 小时的版本，裸包名或 `@latest` 会静默装成旧版。本地开发时安装本仓库的绝对路径。
-2. **连接**：打开插件页，在「连接」里填 **Bot ID** 和 **Bot Secret**（企业微信管理后台 → 智能机器人 → API 模式）。Secret 存进 DSH 凭据库（`WECOM_BOT_SECRET`），不写入配置、不回显。
+2. **连接**：打开 DSH 的「设置」，在左侧选择「企业微信机器人」，在「连接」里填 **Bot ID** 和 **Bot Secret**（企业微信管理后台 → 智能机器人 → API 模式）。Secret 存进 DSH 凭据库（`WECOM_BOT_SECRET`），不写入配置、不回显。
 3. **授权**：让对方先给机器人发一条消息（收到「用户未授权，请联系管理员」），他会出现在「待授权」里；选择分组并确认即可。要遥控自己的 DSH，就在「管理员」里添加自己——管理员无需加入分组。
 4. **试一句**：私聊机器人（群里需 @ 它）发送 `/help`。
 
-![全新安装时的插件页](https://raw.githubusercontent.com/lastorder/dsh-wecom-bot/main/preview/settings-empty.png)
+![全新安装时的设置页](https://raw.githubusercontent.com/lastorder/dsh-wecom-bot/main/preview/settings-empty.png)
 
-## 插件页面
+## 设置页面
 
-页面在 DSH 的插件详情页里，按使用频率从上到下排列；除「连接」与「高级设置」需点保存外，其余改动**点下即生效，且不会断开机器人连接**。
+在 DSH 的「设置」面板左侧选择「企业微信机器人」即可打开。插件管理里 `dsh-wecom-bot` 组件的配置页也会显示同一张设置页。页面按使用频率从上到下排列；除「连接」与「高级设置」需点保存外，其余改动**点下即生效，且不会断开机器人连接**。
 
 - **连接**：在线状态、Bot ID / Secret、本次启动以来的收发统计；「编辑」展开表单。连接断开、重连失败或连接错误时，状态旁会出现「重新连接」按钮，无需修改配置即可重新建立连接。
 - **待授权**：被拒绝的发信人及其最后一条消息（只在内存里，重启清空）；「加入分组」即授权，可顺手填备注。
@@ -92,4 +92,4 @@ pnpm run verify    # 构建 + 类型检查 + 测试
 pnpm run preview   # 重新生成 preview/*.png（需要 Google Chrome）
 ```
 
-改了 Host 代码需重启 DSH（或禁用再启用插件）；只改页面时刷新插件页即可。代码结构、约定与发布流程见 [AGENTS.md](AGENTS.md)。
+改了 Host 代码需重启 DSH（或禁用再启用插件）；只改页面时刷新 DSH 页面即可。代码结构、约定与发布流程见 [AGENTS.md](AGENTS.md)。

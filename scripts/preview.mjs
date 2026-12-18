@@ -1,6 +1,7 @@
 // Render the built settings page with sample data inside a look-alike of the
-// DSH Plugin Manager's package page (real DSH token values, the primitives'
-// own CSS and Modal structure), then screenshot it with Google Chrome:
+// DSH Settings panel that hosts it (real DSH token values, the panel geometry
+// from ui-settings-general, the primitives' own CSS and Modal structure), then
+// screenshot it with Google Chrome:
 //   node scripts/preview.mjs [--dark] [--empty] [--session]
 // Output: preview/index.html and preview/settings[-dark|-empty|-session].png.
 // It is the README's screenshot tool, not a substitute for checking the live page.
@@ -184,10 +185,14 @@ const TOKENS = {
 };
 const tokens = Object.entries(TOKENS[dark ? 'dark' : 'light']).map(([key, value]) => `--dsw-alias-${key}:${value};`).join('')
   + '--dsw-radius-xl:20px;--dsw-radius-lg:16px;--dsw-radius-md:12px;--dsw-radius-sm:8px;--dsw-radius-xs:4px;--dsw-radius-panel:28px;'
-  + '--dsw-focus-ring-width:2px;--ds-font-family-code:"SF Mono",Menlo,monospace;';
+  + '--dsw-focus-ring-width:2px;--ds-font-family-code:"SF Mono",Menlo,monospace;'
+  + `--dsw-specific-sidebar-nav-item-active:${dark ? 'rgb(67, 69, 74)' : 'rgb(235, 238, 242)'};`
+  + `--dsw-elevation-prominent:${dark ? '0 24px 60px #000a' : '0 24px 60px #55555545'};`;
 
-// The primitives' own CSS (dsh-web-frontend), renamed, plus the Plugin
-// Manager's package-page chrome the slot renders inside.
+// The primitives' own CSS (dsh-web-frontend), renamed, plus the DSH Settings
+// panel chrome (ui-settings-general: an 824px two-column panel, a 212px nav
+// rail and the scrolling options column). The preview lets the options column
+// grow so one screenshot shows the whole page.
 const PRIMITIVES_CSS = `
 .p-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;border:none;border-radius:var(--dsw-radius-md);cursor:pointer;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);background:transparent;padding:0 14px;height:36px;font-family:inherit}
 .p-btn:disabled{cursor:not-allowed;opacity:.4}.p-btn.sm{height:28px;font-size:12px;line-height:18px;padding:0 10px;border-radius:var(--dsw-radius-sm)}
@@ -219,13 +224,16 @@ const PRIMITIVES_CSS = `
 .p-modal-body{display:flex;flex-direction:column;min-width:0;margin-top:20px;padding:0 24px}
 .p-modal-head+.p-modal-body{margin-top:8px}
 .p-modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:0 24px}
-.pm-page{max-width:960px;margin:0 auto;padding:0 40px 48px;color:var(--dsw-alias-label-primary)}
-.pm-crumb{padding-top:28px;color:var(--dsw-alias-label-tertiary);font-size:12.5px}
-.pm-top{display:flex;align-items:center;justify-content:space-between;margin-top:32px}
-.pm-icon{width:48px;height:48px;border-radius:var(--dsw-radius-lg);border:.5px solid var(--dsw-alias-border-l3);display:grid;place-items:center;color:#07c160;font-weight:700}
-.pm-title{display:flex;align-items:center;gap:8px;margin-top:20px}.pm-title h3{margin:0;font-size:20px;font-weight:500;line-height:28px}
-.pm-name{margin:8px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px}.pm-desc{margin:8px 0 0;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:22px}
-.pm-sections{display:flex;flex-direction:column;gap:32px;margin-top:32px}
+.settings-stage{box-sizing:border-box;display:flex;justify-content:center;align-items:flex-start;min-height:100vh;padding:24px;background:var(--dsw-alias-bg-base)}
+.settings-panel{display:grid;grid-template-columns:212px minmax(0,1fr);grid-template-areas:"title header" "nav options";width:824px;max-width:calc(100vw - 48px);border-radius:var(--dsw-radius-panel);overflow:hidden;background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary)}
+.settings-title{grid-area:title;padding:22px 12px 8px 24px;font-size:16px;line-height:24px;font-weight:500}
+.settings-nav{grid-area:nav;display:flex;flex-direction:column;gap:4px;padding:10px 12px 24px;min-width:0}
+.settings-navCell{display:flex;align-items:center;gap:8px;height:40px;padding:9px 16px 9px 12px;box-sizing:border-box;border:none;border-radius:var(--dsw-radius-md);background:transparent;font-family:inherit;font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary);text-align:left;cursor:default}
+.settings-navCell.active{background:var(--dsw-specific-sidebar-nav-item-active)}
+.settings-navIcon{display:flex;flex:none}.settings-navLabel{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.settings-header{grid-area:header;display:flex;align-items:flex-start;justify-content:flex-end;height:54px;padding:20px 14px 8px 10px;box-sizing:border-box}
+.settings-close{width:28px;height:28px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font-size:16px;cursor:default}
+.settings-options{grid-area:options;min-width:0;min-height:0;padding:0 24px 24px;overflow-y:auto}
 `;
 
 const html = `<!doctype html>
@@ -233,14 +241,22 @@ const html = `<!doctype html>
 <style>body{${tokens}margin:0;background:var(--dsw-alias-bg-base);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}${PRIMITIVES_CSS}</style>
 <script>${await read('node_modules/react/umd/react.development.js')}</script>
 <script>${await read('node_modules/react-dom/umd/react-dom.development.js')}</script>
-</head><body><div class="pm-page">
-<div class="pm-crumb">‹ 插件</div>
-<div class="pm-top"><div class="pm-icon">企</div><span class="p-switch" aria-checked="true" role="switch"><span></span></span></div>
-<div class="pm-title"><h3>企业微信机器人</h3><span class="p-tag" data-tone="neutral">v0.5.1</span></div>
-<p class="pm-name"><code>dsh-wecom-bot</code></p>
-<p class="pm-desc">把企业微信智能机器人接到 DeepSeek Harness：在企微里给机器人发消息，就是在对 DSH 的会话说话。</p>
-<div class="pm-sections"><section id="root"></section></div>
-</div>
+</head><body><div class="settings-stage"><div class="settings-panel" role="dialog" aria-modal="true" aria-label="设置">
+<div class="settings-title">设置</div>
+<nav class="settings-nav" aria-label="设置分区">
+${[
+  ['通用', '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/>'],
+  ['模型', '<ellipse cx="8" cy="3.5" rx="5.2" ry="2"/><path d="M2.8 3.5v4.5c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V3.5M2.8 8v4.5c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V8"/>'],
+  ['Agent 预设', '<rect x="3" y="3" width="10" height="10" rx="2.5"/><path d="M5.8 6.3h.01M10.2 6.3h.01M5.8 9.8c1.4 1 3 1 4.4 0"/>'],
+  ['远程连接', '<path d="M6.5 9.5 9.5 6.5M5.2 7 3.7 8.5a2.3 2.3 0 0 0 3.2 3.2L8.4 10.2M10.8 9 12.3 7.5a2.3 2.3 0 0 0-3.2-3.2L7.6 5.8"/>'],
+  ['会话标记', '<path d="M3 2.5h9v11l-4.5-2.7L3 13.5z"/>'],
+  ['TAPD 工作看板', '<rect x="2" y="2.2" width="3.4" height="11.6" rx="1"/><rect x="6.3" y="2.2" width="3.4" height="7.4" rx="1"/><rect x="10.6" y="2.2" width="3.4" height="9.4" rx="1"/>'],
+].map(([label, paths]) => `<button type="button" class="settings-navCell"><span class="settings-navIcon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span><span class="settings-navLabel">${label}</span></button>`).join('\n')}
+<button type="button" class="settings-navCell active" aria-current="true"><span class="settings-navIcon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg></span><span class="settings-navLabel">企业微信机器人</span></button>
+</nav>
+<div class="settings-header"><button type="button" class="settings-close" aria-label="关闭设置">×</button></div>
+<section class="settings-options" id="root"></section>
+</div></div>
 <script>
 // A failed render must be visible in the screenshot instead of a blank page.
 window.addEventListener('error', event => {
@@ -307,15 +323,21 @@ const scope = {
 };
 const remote = { credentials: { async describe(refs) { return Object.fromEntries(refs.map(r => [r, { configured: ${!empty} }])); }, async set() {} } };
 let page;
+let section;
 plugin.apply({
   get: name => ({
-    slots: { inject: (key, fn) => fn(), register: (options, component) => { page = component; return () => {}; } },
+    slots: { inject: (key, fn) => fn(), register: (options, component) => {
+      if (options.name === 'settings.section') section = { options, component };
+      return () => {};
+    } },
     configForms: { get: () => scope, whileServed: (ns, fn) => fn() },
     remote,
   })[name],
   effect: fn => fn(),
 });
-ReactDOM.createRoot(document.getElementById('root')).render(page({ view: 'page' }));
+if (!section || section.options.id !== 'wecom-bot') throw new Error('the plugin did not register its settings.section entry');
+page = section.component;
+ReactDOM.createRoot(document.getElementById('root')).render(page({ id: section.options.id, close() {} }));
 // Groups open folded; the preview unfolds the first one to show its members.
 if (!${empty}) setTimeout(() => { document.querySelector('.wcb-group-toggle')?.click(); }, 200);
 if (${session}) setTimeout(() => { document.querySelector('[aria-label="查看 张三 的会话详情"]')?.click(); }, 450);

@@ -19,7 +19,7 @@ src/host/            Host half (→ dist/host/index.js)
   bridge/            one WeCom connection: index (frames, serialize), policy, commands, notices, interactions, …
 src/client/          settings page (React → dist/client.js, a __ModuleLoader__ factory; scripts/build-client.mjs)
   components/        one file per section: Connection, Pending, Groups (+ MembersTable), Admin, Advanced;
-                     ui.tsx building blocks, icons.tsx (DSH icons looked up by name)
+                     SettingsPage is the `settings.section` entry; ui.tsx building blocks, icons.tsx (DSH icons looked up by name)
   hooks.ts api.ts    Config form / store writes / state polling;  model.ts pure helpers (unit-tested)
   styles.ts          the stylesheet (DSH tokens only)
 src/shared/protocol.ts  constants and wire types for both halves
@@ -38,7 +38,7 @@ node scripts/preview.mjs [--dark|--empty|--session]   # after `pnpm run build`; 
 
 ## Package identity
 
-- `cordis.patch.yml`'s `name` and `protocol.ts`'s `PACKAGE_NAME` must equal `package.json`'s `name` (the page registers under it; `test/client.test.js` checks).
+- `package.json`'s `name` is the module id `dist/client.js` registers with `window.__ModuleLoader__` (`scripts/build-client.mjs`; `test/client.test.js` checks) and must equal `cordis.patch.yml`'s `name`. `protocol.ts`'s `PACKAGE_NAME` carries the same id. The Settings-panel section itself registers as `settings.section` id `wecom-bot`.
 - Changing the identity (name, `exports`/`main`, or switching a profile between a `link:` install and the registry copy) leaves `dsh-hmr`'s module cache pointing at the old path → `failed to import`. Fix: `pnpm install` in the checkout if its `node_modules` is gone, then toggle the **bundle** off/on (or restart DSH). Content-only Host rebuilds reload with a plugin disable/enable; Client-only changes need just a page refresh.
 
 ## Host invariants
@@ -76,7 +76,7 @@ node scripts/preview.mjs [--dark|--empty|--session]   # after `pnpm run build`; 
 
 ## Page (client) conventions
 
-- **Match DSH.** The page renders inside the Plugin Manager's package page, so it follows that page: sections are a 14px title over whitespace (32px apart), objects are settings cards (`--dsw-alias-settings-card-*`, `--dsw-radius-xl`), lists are hairline rows, inline edits happen in a recessed editor well, details open in DSH's `Modal` (actions in its `footer`; never override the dialog's padding). Only `--dsw-*` tokens — no literal colors. Use DSH's zh terms: 工作区, 会话, 推理等级, Agent 预设 (built-ins 标准模式 / PTC 模式 / 极简模式 / 创造模式).
+- **Match DSH.** The page is a `settings.section` entry (`id: 'wecom-bot'`, `order: 40`, label 企业微信机器人) in DSH's Settings panel; Plugin Manager attaches that same entry to this bundle's component row (its `moduleName` is the package name), so the row's configuration page shows it too — never register `plugins.bundle.config` as a second copy. The Settings panel supplies no package header, so the page renders its own `企业微信机器人` heading. Follow DSH's pages: sections are a 14px title over whitespace (32px apart), objects are settings cards (`--dsw-alias-settings-card-*`, `--dsw-radius-xl`), lists are hairline rows, inline edits happen in a recessed editor well, details open in DSH's `Modal` (actions in its `footer`; never override the dialog's padding). Only `--dsw-*` tokens — no literal colors. Use DSH's zh terms: 工作区, 会话, 推理等级, Agent 预设 (built-ins 标准模式 / PTC 模式 / 极简模式 / 创造模式).
 - **Primitives** come from the shell (`@deepseek-ai/dsh-client-ui-primitives`, declared in `primitives.d.ts`). Keep the surface small; read icons only through `icons.tsx` so a renamed icon renders nothing instead of crashing the slot.
 - **Layering:** the summary shows what an operator scans; details are one click away. Section order: 连接 → 待授权 → 用户分组 → 管理员 → 高级设置 (folded).
   - 连接 is a status summary; its editor opens by itself only while setup is incomplete.

@@ -39,12 +39,16 @@ export const STYLES = /* css */ `
   --wcb-mono: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 
-/* The page sits in the Plugin Manager's detail column (max 960px), between
-   the package header and its rows, so it uses that page's 32px rhythm. */
+/* The page sits in DSH's Settings panel, and on the component's Plugin Manager
+   page through the same settings.section entry; it uses those pages' 32px
+   rhythm between sections. */
 .wcb-page {
   display: flex; flex-direction: column; gap: 32px; min-width: 0;
   color: var(--wcb-text); font-size: 13px; line-height: 20px;
 }
+/* Page heading, as on DSH's own Settings pages; the negative bottom margin
+   leaves 24px between the heading and the first section. */
+.wcb-page-title { margin: 0 0 -8px; font-size: 16px; font-weight: 500; line-height: 24px; color: var(--wcb-text); }
 .wcb-page *, .wcb-page *::before, .wcb-page *::after,
 .wcb-dialog-body, .wcb-dialog-body *, .wcb-dialog-body *::before, .wcb-dialog-body *::after { box-sizing: border-box; }
 .wcb-status-text { margin: 0; color: var(--wcb-text-3); font-size: 13px; line-height: 20px; }

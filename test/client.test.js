@@ -233,7 +233,7 @@ function mount({
         register(options, component) {
           const entry = { options, component };
           registrations.set(`${options.name}:${options.id ?? options.key ?? ''}`, entry);
-          if (options.name === 'plugins.bundle.config') registration = entry;
+          if (options.name === 'settings.section') registration = entry;
           return () => {};
         },
       },
@@ -255,7 +255,8 @@ function mount({
 }
 
 async function render(harness) {
-  const element = harness.registration.component({ view: 'page' });
+  // What DSH's `settings.section.view` factory passes to a section entry.
+  const element = harness.registration.component({ id: 'wecom-bot', close() {} });
   let renderer;
   await act(async () => { renderer = TestRenderer.create(element); });
   await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
@@ -271,12 +272,15 @@ const buttonByLabel = (root, label) => root.find(node => node.type === 'button' 
 const flush = async () => { await act(async () => { await new Promise(resolve => setImmediate(resolve)); }); };
 const posts = harness => harness.fetches.filter(call => call.options?.method === 'POST').map(call => JSON.parse(call.options.body).ops);
 
-test('registers on the bundle homepage slot with the static module format', () => {
+test('registers one settings section in DSH\'s Settings panel with the static module format', () => {
   const harness = mount();
   assert.equal(harness.entry.id, 'dsh-wecom-bot');
   assert.deepEqual([...harness.plugin.inject], ['slots', 'configForms', 'remote', 'remote.credentials']);
-  assert.deepEqual({ ...harness.registration.options }, { name: 'plugins.bundle.config', key: 'dsh-wecom-bot' });
-  assert.equal(harness.registration.component({ view: 'summary' }), null);
+  assert.deepEqual({ ...harness.registration.options }, {
+    name: 'settings.section', id: 'wecom-bot', order: 40, label: '企业微信机器人',
+  });
+  assert.equal([...harness.registrations.keys()].some(key => key.startsWith('plugins.bundle.config:')), false,
+    'Plugin Manager attaches the settings section to the component row; no second copy is registered');
   assert.equal(harness.style.length, 1, 'stylesheet inserted once');
 });
 
@@ -322,7 +326,10 @@ test('a failed 重新连接 shows the Host error beside the status', async () =>
 
 test('the DSH Session list shows the local operator note as a marker, not in the title', async () => {
   const harness = mount({ sessionOwners: { owners: { 'session-aaaa': '小胖', 'session-bbbb': '群聊备注' } } });
-  assert.deepEqual([...new Set(harness.injectedSlots)].sort(), ['conversation.chat.assistant-actions', 'plugins.bundle.config', 'sidebar.workspaces']);
+  assert.deepEqual([...new Set(harness.injectedSlots)].sort(), [
+    'conversation.chat.assistant-actions', 'settings.section', 'sidebar.session.row.hover',
+    'sidebar.session.row.trailing', 'sidebar.workspaces',
+  ]);
   const row = harness.registrations.get('sidebar.session.row.trailing:wecom-bot.owner');
   assert.ok(row, 'the trailing row slot is registered');
   assert.equal(row.options.order, 50);
@@ -365,6 +372,8 @@ test('the page shows five sections and keeps every group collapsed until it is c
   const root = renderer.root;
   assert.ok(harness.fetches.some(call => call.url === 'api/wecom-bot/state?refresh=1'));
   const all = text(renderer.toJSON());
+  assert.equal(root.findAll(node => node.type === 'h2' && text(node) === '企业微信机器人').length, 1,
+    'the Settings panel has no package header, so the section carries its own heading');
   for (const title of ['连接', '待授权', '用户分组', '管理员', '高级设置']) assert.ok(all.includes(title), title);
   assert.equal(all.includes('访问范围'), false, 'the access-scope card is gone');
   assert.equal(all.includes('会话绑定'), false, 'bindings became group members');

@@ -9,9 +9,12 @@ import { GroupsSection } from './GroupsSection.tsx';
 import { PendingSection } from './PendingSection.tsx';
 import { Notice } from './ui.tsx';
 
+/** The Settings-panel entry label and the page heading. */
+export const SETTINGS_SECTION_LABEL = '企业微信机器人';
+
 /**
- * Plugin homepage (`plugins.bundle.config`, view `page`), rendered inside the
- * Plugin Manager's package page, below its title and description.
+ * The whole configuration: a `settings.section` entry in DSH's Settings panel.
+ * Plugin Manager's component row shows the same entry on its configuration page.
  *
  * Sections in the order an operator needs them: 连接 (status and identity),
  * 待授权 (the inbox), 用户分组, 管理员, then the folded 高级设置. Only 连接
@@ -23,6 +26,7 @@ export function SettingsPage({ scope, remote, onOpenSession }: { scope: ConfigFo
   if (snapshot.status !== 'ready') {
     return (
       <div className="wcb-page">
+        <h2 className="wcb-page-title">{SETTINGS_SECTION_LABEL}</h2>
         <p className="wcb-status-text">{snapshot.status === 'loading' ? '正在加载插件配置…' : '插件配置暂不可用：请确认插件已启用。'}</p>
       </div>
     );
@@ -40,6 +44,7 @@ function SettingsEditor({ snapshot, scope, remote, onOpenSession }: { snapshot: 
 
   return (
     <div className="wcb-page">
+      <h2 className="wcb-page-title">{SETTINGS_SECTION_LABEL}</h2>
       {Boolean(state?.notices.length) && (
         <div className="wcb-notices">{state!.notices.map(notice => <Notice key={notice}>{notice}</Notice>)}</div>
       )}
