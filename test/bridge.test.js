@@ -141,6 +141,19 @@ test('an authorized member gets a Session in their group Workspace on first cont
   h.stop();
 });
 
+test('a member note marks the DSH Session locally without entering its title or WeCom output', async () => {
+  const h = await harness({}, {}, { members: [['user', 'alice', { label: '小胖' }]] });
+  await h.send('你好');
+  assert.equal(h.ctx.prompts.at(-1).sessionId, 'session-created-1');
+  assert.deepEqual(h.ctx.prompts.at(-1).content, [{ type: 'text', text: '你好' }],
+    'the operator note is display-only and never joins the prompt');
+  assert.equal(h.ctx.renames.length, 0, 'the Session title is still owned by DSH');
+  assert.equal(JSON.stringify({ replies: h.client.replies, sends: h.client.sends, cards: h.client.cards }).includes('小胖'), false,
+    'the note is not echoed back to WeCom');
+  assert.equal(JSON.stringify(h.journal.records).includes('小胖'), false, 'the note never enters the journal');
+  h.stop();
+});
+
 test('two messages typed in a row share one Session instead of racing for it', async () => {
   const h = await harness();
   // No settle between them: this is what the socket does when someone types
@@ -1279,8 +1292,7 @@ test('a picker card only answers to its own administrator in their private chat'
   assert.ok(h.journal.find('wecom.card.rejected').length >= 2);
 
   h.client.emit('event.template_card_event', cardClick(card.task_id, 'opt_1', root));
-  await settle();
-  assert.equal(h.ctx.creates.length, 1);
+  assert.ok(await until(() => h.ctx.creates.length === 1), 'the asking administrator decides');
   assert.equal(h.ctx.creates[0].workspaceId, 'w2');
   h.stop();
 });
@@ -1402,8 +1414,7 @@ test('a Workspace list longer than one card is split, and a global index picks t
   assert.deepEqual(cards[1].checkbox.option_list.map(option => option.id), ['opt_19']);
 
   h.client.emit('event.template_card_event', cardSubmit(cards[1].task_id, ['opt_19'], root));
-  await settle();
-  assert.equal(h.ctx.creates.length, 1);
+  assert.ok(await until(() => h.ctx.creates.length === 1), 'the submitted workspace creates one Session');
   assert.equal(h.ctx.creates[0].workspaceId, 'w20');
   assert.equal(h.store.adminWorkspace('root'), directories[19]);
   h.stop();

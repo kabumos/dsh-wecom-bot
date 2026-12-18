@@ -66,6 +66,17 @@ export const STYLES = /* css */ `
 .wcb-section-toggle:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 2px; border-radius: var(--wcb-radius-xs); }
 .wcb-section-summary { color: var(--wcb-text-3); font-size: 12px; line-height: 18px; }
 
+/* DSH sidebar Session row: a display-only operator note, never part of the title. */
+.wcb-session-owner {
+  display: inline-block; flex: none; max-width: 96px; margin-inline-start: 4px;
+  padding: 0 6px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 999px;
+  background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-settings-card-fill, transparent));
+  color: var(--dsw-alias-label-secondary, var(--wcb-text-2));
+  font-size: 11px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  vertical-align: middle;
+}
+.wcb-session-owner-hover { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+
 /* Notices: DSH's inline warning surface. */
 .wcb-notices { display: flex; flex-direction: column; gap: 8px; }
 .wcb-notice {

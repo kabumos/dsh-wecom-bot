@@ -1,12 +1,14 @@
 /** Network helpers: the plugin's state route and DSH credential Remotes. */
 import {
-  STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type StoreOp, type StoreResponse,
+  SESSION_OWNERS_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type SessionOwnersView,
+  type StoreOp, type StoreResponse,
 } from '../shared/protocol.ts';
 import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.ts';
 
 /** Document-relative, so it follows whatever base path serves the DSH GUI. */
 export const STATE_URL = STATE_ROUTE.replace(/^\//, '');
 export const STORE_URL = STORE_ROUTE.replace(/^\//, '');
+export const SESSION_OWNERS_URL = SESSION_OWNERS_ROUTE.replace(/^\//, '');
 
 export async function fetchState(refresh: boolean, signal?: AbortSignal): Promise<BridgeStateView> {
   const response = await fetch(`${STATE_URL}${refresh ? '?refresh=1' : ''}`, {
@@ -16,6 +18,22 @@ export async function fetchState(refresh: boolean, signal?: AbortSignal): Promis
   if (response.status === 404) throw new Error('插件后台尚未加载新版本，请重启 DSH 后再试。');
   if (!response.ok) throw new Error(`插件状态读取失败（HTTP ${response.status}）。`);
   return await response.json() as BridgeStateView;
+}
+
+/** Small authenticated read used by the sidebar; failures leave the last known markers in place. */
+export async function fetchSessionOwners(signal?: AbortSignal): Promise<SessionOwnersView> {
+  const response = await fetch(SESSION_OWNERS_URL, {
+    credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw new Error(`会话标记读取失败（HTTP ${response.status}）。`);
+  const body = await response.json() as Partial<SessionOwnersView>;
+  const owners: Record<string, string> = {};
+  if (body && typeof body.owners === 'object' && body.owners && !Array.isArray(body.owners)) {
+    for (const [sessionId, label] of Object.entries(body.owners)) {
+      if (typeof label === 'string' && label) owners[sessionId] = label;
+    }
+  }
+  return { owners };
 }
 
 /** Apply group/member edits immediately; the Host answers with the fresh table. */

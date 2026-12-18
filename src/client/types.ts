@@ -59,8 +59,16 @@ export interface SlotProps {
   readonly view: 'summary' | 'page' | string;
 }
 
+export interface SlotRegistrationOptions {
+  readonly name: string;
+  readonly key?: string;
+  readonly id?: string;
+  readonly order?: number;
+  readonly inject?: () => unknown;
+}
+
 export interface SlotRegistry {
-  register(options: { readonly name: string; readonly key: string }, component: (props: SlotProps) => unknown): () => void;
+  register<TProps = SlotProps>(options: SlotRegistrationOptions, component: (props: TProps) => unknown): () => void;
   inject(name: string, register: () => () => void): () => void;
 }
 

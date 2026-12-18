@@ -6,7 +6,7 @@ import { adminGrantedNotice, authorizedNotice, groupAssignedNotice } from './bri
 import { createAccessPolicy } from './bridge/policy.js';
 import { createInteractionTransport } from './interaction-transport.js';
 import { applyStoreOps, buildRoutingView, type StoreOpResult } from './groups-view.js';
-import { createStore, type PluginStore } from './store.js';
+import { bindingKey, createStore, type PluginStore } from './store.js';
 import { catalogView, createCatalogService, type CatalogService } from './catalog.js';
 
 import {
@@ -31,6 +31,7 @@ import { summarizeTurn, type TurnSummary } from './turns.js';
 import { createWorkspaceService, pluginWorkspacePath } from './workspaces.js';
 import {
   STORE_VERSION, type BridgeStateView, type ModelCatalogView, type PresetCatalogView, type StoreOp, type RoutingView,
+  type SessionOwnersView,
 } from '../shared/protocol.js';
 
 /**
@@ -64,6 +65,8 @@ export interface Runtime {
   state(options?: { readonly refresh?: boolean }): Promise<BridgeStateView>;
   /** The groups/members table for the settings page. */
   routingView(options?: { readonly refresh?: boolean }): Promise<RoutingView>;
+  /** Display-only notes of the principals currently bound to each Session. */
+  sessionOwners(): Promise<SessionOwnersView>;
   /** Apply settings-page group and member edits. */
   applyOps(ops: readonly StoreOp[]): Promise<StoreOpResult>;
   /** Values the journal must scrub (the resolved Bot Secret). */
@@ -353,6 +356,22 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     });
   }
 
+  async function sessionOwners(): Promise<SessionOwnersView> {
+    await store.load();
+    const grouped = new Map<string, string[]>();
+    for (const binding of store.bindings()) {
+      if (!binding.sessionId) continue;
+      const note = store.label(bindingKey(binding.kind, binding.id));
+      if (!note) continue;
+      const labels = grouped.get(binding.sessionId) ?? [];
+      if (!labels.includes(note)) labels.push(note);
+      grouped.set(binding.sessionId, labels);
+    }
+    const owners: Record<string, string> = {};
+    for (const [sessionId, labels] of grouped) owners[sessionId] = labels.join(' · ');
+    return { owners };
+  }
+
   return {
     observations, rounds, status, catalogs, store,
     current: () => bridge,
@@ -389,6 +408,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       await cards.flush();
     },
     routingView,
+    sessionOwners,
     async applyOps(ops) {
       await store.load();
       const before = new Map(store.bindings().map(binding => [`${binding.kind}:${binding.id}`, binding]));
