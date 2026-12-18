@@ -114,6 +114,7 @@ const STATE = {
     remoteApprovals: false,
     logEnabled: true,
     logRetentionDays: 14,
+    fileUploadCardEnabled: true,
   },
   admins: [{ id: 'alice', label: '', displayName: 'alice' }],
   notices: [],
@@ -819,6 +820,29 @@ test('each administrator has a broadcast switch that is on by default and writes
   assert.deepEqual(posts(muted).at(-1), [{ op: 'settings.set', patch: { adminBroadcastMuted: [] } }]);
   renderer.unmount();
   mutedRenderer.unmount();
+});
+
+test('the file upload notice card switch is on by default and writes immediately', async () => {
+  const harness = mount();
+  const renderer = await render(harness);
+  const root = renderer.root;
+  const toggle = buttonByLabel(root, '收到文件时显示上传提示卡片');
+  assert.equal(toggle.props['aria-checked'], true, 'the upload card is on by default');
+  await act(async () => { toggle.props.onClick(); });
+  await flush();
+  assert.deepEqual(posts(harness).at(-1), [{ op: 'settings.set', patch: { fileUploadCardEnabled: false } }],
+    'turning it off writes the settings patch immediately');
+  assert.equal(buttonByLabel(root, '收到文件时显示上传提示卡片').props['aria-checked'], false);
+  assert.ok(text(renderer.toJSON()).includes('不显示上传提示卡片'));
+
+  const off = mount({ state: withSettings({ fileUploadCardEnabled: false }) });
+  const offRenderer = await render(off);
+  assert.equal(buttonByLabel(offRenderer.root, '收到文件时显示上传提示卡片').props['aria-checked'], false);
+  await act(async () => { buttonByLabel(offRenderer.root, '收到文件时显示上传提示卡片').props.onClick(); });
+  await flush();
+  assert.deepEqual(posts(off).at(-1), [{ op: 'settings.set', patch: { fileUploadCardEnabled: true } }]);
+  renderer.unmount();
+  offRenderer.unmount();
 });
 
 const openAdvanced = async root => {

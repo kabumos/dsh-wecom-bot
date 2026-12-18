@@ -196,6 +196,7 @@ export function defaultStoreSettings(): StoreSettings {
     remoteApprovals: true,
     logEnabled: true,
     logRetentionDays: DEFAULT_LOG_RETENTION_DAYS,
+    fileUploadCardEnabled: true,
   };
 }
 
@@ -230,6 +231,7 @@ export function normalizeStoreSettings(value: unknown): StoreSettings {
     logRetentionDays: bounded(
       record.logRetentionDays, MIN_LOG_RETENTION_DAYS, MAX_LOG_RETENTION_DAYS, DEFAULT_LOG_RETENTION_DAYS,
     ),
+    fileUploadCardEnabled: record.fileUploadCardEnabled !== false,
   };
 }
 

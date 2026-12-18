@@ -18,6 +18,8 @@ export interface InboundMessage {
   readonly text?: string;
   /** Image references from `image` or `mixed` messages, in message order. */
   readonly images?: readonly InboundImage[];
+  /** Downloadable reference from a `file` message. */
+  readonly file?: InboundFile;
   /** Flattened text of a WeCom "quote" (reply-to) reference, when the
    * sender replied to an earlier message instead of sending a fresh one. */
   readonly quotedText?: string;
@@ -25,6 +27,12 @@ export interface InboundMessage {
 
 /** One downloadable image reference from a WeCom callback. */
 export interface InboundImage {
+  readonly url: string;
+  readonly aeskey?: string;
+}
+
+/** One downloadable file reference from a WeCom callback. */
+export interface InboundFile {
   readonly url: string;
   readonly aeskey?: string;
 }
@@ -60,7 +68,7 @@ function stripLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS_RE, '');
 }
 
-function imageRef(image: unknown): InboundImage | undefined {
+function mediaRef(image: unknown): InboundImage | undefined {
   if (!image || typeof image !== 'object') return undefined;
   const value = image as { url?: unknown; aeskey?: unknown };
   if (typeof value.url !== 'string' || !value.url) return undefined;
@@ -89,11 +97,14 @@ export function parseInbound(frame: WsFrame | undefined, botId: string): Inbound
   if (!validIdentifier(chat)) return null;
   let rawText: unknown;
   const images: InboundImage[] = [];
+  let file: InboundFile | undefined;
   if (body.msgtype === 'text') {
     rawText = (body.text as { content?: unknown } | undefined)?.content;
   } else if (body.msgtype === 'image') {
-    const ref = imageRef(body.image);
+    const ref = mediaRef(body.image);
     if (ref) images.push(ref);
+  } else if (body.msgtype === 'file') {
+    file = mediaRef(body.file);
   } else if (body.msgtype === 'mixed') {
     const items = (body.mixed as { msg_item?: unknown } | undefined)?.msg_item;
     const texts: string[] = [];
@@ -102,7 +113,7 @@ export function parseInbound(frame: WsFrame | undefined, botId: string): Inbound
       if (entry?.msgtype === 'text' && typeof entry.text?.content === 'string') {
         texts.push(entry.text.content);
       } else if (entry?.msgtype === 'image') {
-        const ref = imageRef(entry.image);
+        const ref = mediaRef(entry.image);
         if (ref) images.push(ref);
       }
     }
@@ -120,6 +131,7 @@ export function parseInbound(frame: WsFrame | undefined, botId: string): Inbound
     msgtype: body.msgtype,
     ...(typeof text === 'string' ? { text } : {}),
     ...(images.length ? { images } : {}),
+    ...(file ? { file } : {}),
     ...(quotedText !== undefined ? { quotedText } : {}),
   };
 }

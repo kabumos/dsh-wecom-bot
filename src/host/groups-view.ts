@@ -189,7 +189,7 @@ export interface StoreOpResult {
 export function validateSettingsPatch(patch: StoreSettingsPatch): StoreSettingsPatch | string {
   const record = patch as Record<string, unknown>;
   const known = new Set([
-    'wsUrl', 'adminUserIds', 'adminBroadcastMuted', 'adminWorkspaces', 'answerTimeoutMs', 'approvalTimeoutMs', 'remoteApprovals', 'logEnabled', 'logRetentionDays',
+    'wsUrl', 'adminUserIds', 'adminBroadcastMuted', 'adminWorkspaces', 'answerTimeoutMs', 'approvalTimeoutMs', 'remoteApprovals', 'logEnabled', 'logRetentionDays', 'fileUploadCardEnabled',
   ]);
   for (const key of Object.keys(record)) if (!known.has(key)) return `无法识别的设置项：${key}`;
   const clean: Record<string, unknown> = {};
@@ -243,6 +243,10 @@ export function validateSettingsPatch(patch: StoreSettingsPatch): StoreSettingsP
       return `「日志保留天数」需要在 ${MIN_LOG_RETENTION_DAYS}–${MAX_LOG_RETENTION_DAYS} 天之间。`;
     }
     clean.logRetentionDays = days;
+  }
+  if (record.fileUploadCardEnabled !== undefined) {
+    if (typeof record.fileUploadCardEnabled !== 'boolean') return '「文件上传提示卡片」只能是开或关。';
+    clean.fileUploadCardEnabled = record.fileUploadCardEnabled;
   }
   return clean as StoreSettingsPatch;
 }

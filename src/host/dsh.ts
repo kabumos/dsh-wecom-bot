@@ -95,6 +95,11 @@ export type PromptContentPart =
     readonly mediaType: ImageMediaType;
     readonly data: string;
     readonly name?: string;
+  }
+  | {
+    /** Receipt of a file already staged by DSH's `fileUploads` service. */
+    readonly type: 'file';
+    readonly receiptId: string;
   };
 
 /** One row of `sessionController.list`; every field but the id may be absent. */

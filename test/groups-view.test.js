@@ -327,14 +327,16 @@ test('a settings edit is applied to the store and reported as such', async () =>
   const result = await apply([
     { op: 'settings.set', patch: { adminUserIds: ['root', 'second'], adminWorkspaces: ['/w/a'] } },
     { op: 'settings.set', patch: { remoteApprovals: true, answerTimeoutMs: 2_700_000, logEnabled: false } },
+    { op: 'settings.set', patch: { fileUploadCardEnabled: false } },
   ]);
   assert.equal(result.ok, true);
   assert.equal(result.settingsChanged, true);
-  assert.equal(result.changed, 2);
+  assert.equal(result.changed, 3);
   assert.deepEqual(store.settings().adminUserIds, ['root', 'second']);
   assert.deepEqual(store.settings().adminWorkspaces, ['/w/a']);
   assert.equal(store.settings().remoteApprovals, true);
   assert.equal(store.settings().answerTimeoutMs, 2_700_000);
+  assert.equal(store.settings().fileUploadCardEnabled, false);
   assert.equal(store.settings().logEnabled, false);
   assert.equal(store.settings().logRetentionDays, 14, 'a field the patch omitted keeps its value');
 });
@@ -356,6 +358,7 @@ test('a settings patch that cannot be used is refused before it reaches the stor
     [{ adminWorkspaces: [null] }, /Workspace 路径/, 'a scope entry must be a path'],
     [{ remoteApprovals: 'yes' }, /远程审批/, 'a switch is on or off'],
     [{ logEnabled: 1 }, /对话日志/, 'a switch is on or off'],
+    [{ fileUploadCardEnabled: 'yes' }, /文件上传提示卡片/, 'a switch is on or off'],
     [{ logRetentionDays: 7, nope: true }, /无法识别的设置项/, 'an unknown field is a version mismatch, not a typo to ignore'],
   ];
   for (const [patch, pattern, why] of cases) {

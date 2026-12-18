@@ -770,6 +770,7 @@ test('a settings patch that cannot be used is refused with its reason', () => wi
     [{ wsUrl: 'wss://user:pass@openws.example' }, /wss:\/\//],
     [{ answerTimeoutMs: 10 }, /提问有效期/],
     [{ logRetentionDays: 400 }, /日志保留天数/],
+    [{ fileUploadCardEnabled: 'on' }, /文件上传提示卡片/],
     [{ adminUserIds: [''] }, /userid/],
     [{ adminWorkspaces: [42] }, /Workspace 路径/],
     [{ nope: 1 }, /无法识别的设置项/],

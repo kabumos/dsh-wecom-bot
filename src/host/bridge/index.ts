@@ -22,11 +22,12 @@ import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, 
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
 import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
-import { createReplayGuard, parseInbound, type InboundImage, type InboundMessage } from './inbound.js';
+import { createReplayGuard, parseInbound, type InboundFile, type InboundImage, type InboundMessage } from './inbound.js';
 import { downloadImages, ImageInputError, type ImageLimits } from './images.js';
+import { downloadInboundFile, FileInputError, type DownloadedFile, type FileUploadsService, uploadFileToDsh } from './files.js';
 import {
   approvalCard, approvalMemo, approvalSettledCards, closureOutcome, describeAnswers, questionBodyNotice, questionCard, questionCardKind,
-  questionMemo, questionSettledCards,
+  questionMemo, questionSettledCards, fileNoticeCard, fileRejectedCard, fileSubmittedNotice,
 } from './notices.js';
 import { createCardMemory, type CardMemo, type CardMemory } from './card-memory.js';
 import { parseCardEvent, questionKey } from './cards.js';
@@ -293,7 +294,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
    * list longer than one card needs more messages. `text` is the numbered
    * fallback — it is sent only if WeCom refuses the card.
    */
-  async function replyCards(message: InboundMessage, round: Round, text: string, cards: readonly TemplateCard[]): Promise<void> {
+  async function replyCards(
+    message: InboundMessage, round: Round, text: string, cards: readonly TemplateCard[], cardLabel = '选择卡片',
+  ): Promise<void> {
     if (closed) return;
     const content = limitBytes(text, MAX_REPLY_BYTES);
     const [first, ...restCards] = cards;
@@ -302,11 +305,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const meta = { roundId: round.id, chatId: message.chat, userId: message.user, reqId: message.reqId };
     try {
       const ack = await client.replyTemplateCard(message.frame, first);
-      rounds.reply(round, `（选择卡片：${first.main_title?.title ?? '选择'}）`);
+      rounds.reply(round, `（${cardLabel}：${first.main_title?.title ?? '卡片'}）`);
       journal.write({ event: 'wecom.reply', ...meta, request: { templateCard: first }, response: ackSummary(ack), durationMs: Date.now() - startedAt });
     } catch (error) {
       status.count('failures');
-      log.warn('WeCom card reply failed; sending the numbered list instead');
+      log.warn('WeCom card reply failed; sending the text fallback instead');
       journal.write({ event: 'wecom.reply', level: 'warn', ...meta, request: { templateCard: first }, error, durationMs: Date.now() - startedAt });
       await reply(message, round, text, true);
       return;
@@ -314,6 +317,18 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // A list that needs several cards: the reply carried the first, the rest
     // follow as ordinary card messages.
     for (const card of restCards) notify([message.chat], content, 'admin-card', { card });
+  }
+
+  /** A file that never reached DSH still gets the upload card when it is switched on. */
+  async function replyFileProblem(
+    message: InboundMessage, round: Round, text: string, reason: string,
+    known?: { readonly name: string; readonly bytes: number },
+  ): Promise<void> {
+    if (settings.fileUploadCardEnabled) {
+      await replyCards(message, round, text, [fileRejectedCard(reason, known?.name, known?.bytes)], '文件提示卡片');
+    } else {
+      await reply(message, round, text);
+    }
   }
 
   const commandServices: CommandServices = {
@@ -344,7 +359,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
   };
 
   async function submitPrompt(
-    message: InboundMessage, round: Round, content: string, images: readonly InboundImage[] = [],
+    message: InboundMessage, round: Round, content: string,
+    images: readonly InboundImage[] = [], files: readonly InboundFile[] = [],
   ): Promise<void> {
     const ticket = generation;
     const target = await routeTarget(message);
@@ -387,11 +403,54 @@ export function createBridge(deps: BridgeDeps): Bridge {
         return;
       }
     }
+    let downloadedFile: DownloadedFile | undefined;
+    let filePart: Extract<PromptContentPart, { readonly type: 'file' }> | undefined;
+    if (files.length) {
+      try {
+        downloadedFile = await downloadInboundFile(client, files[0]!);
+      } catch (error) {
+        journal.write({
+          event: 'wecom.file.failed', level: 'warn', roundId: round.id, stage: 'download',
+          sessionId, chatId: message.chat, userId: message.user, error,
+        });
+        const reason = error instanceof FileInputError ? `${error.userMessage}\n\n` : '';
+        await replyFileProblem(message, round, `${title('⚠️', '无法提交文件')}\n\n${reason}请重新发送文件后再试。`,
+          reason.trim());
+        rounds.complete(round, 'blocked', { response: { reason: 'file-failed' } });
+        return;
+      }
+      try {
+        const uploads = ctx.get?.('fileUploads') as FileUploadsService | undefined;
+        filePart = await uploadFileToDsh(uploads, sessionId, downloadedFile, lifetime.signal);
+      } catch (error) {
+        journal.write({
+          event: 'wecom.file.failed', level: 'warn', roundId: round.id, stage: 'upload',
+          sessionId, chatId: message.chat, userId: message.user,
+          file: { name: downloadedFile.name, bytes: downloadedFile.bytes }, error,
+        });
+        const reason = error instanceof FileInputError ? `${error.userMessage}\n\n` : '';
+        await replyFileProblem(message, round, `${title('⚠️', '无法提交文件')}\n\n${reason}请稍后重试。`,
+          reason.trim(), downloadedFile);
+        rounds.complete(round, 'blocked', { response: { reason: 'file-upload-failed' } });
+        return;
+      }
+    }
     // The callback req_id is short-lived: acknowledge before activating the Session.
-    await reply(message, round, [
-      `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}${imageParts.length ? `（含 ${imageParts.length} 张图片）` : ''}`,
-      '> 本轮完成后我会在这里通知你；发送 /cancel 可以停止本轮。',
-    ].join('\n'));
+    if (downloadedFile) {
+      const fallbackText = fileSubmittedNotice(info.title, downloadedFile);
+      if (settings.fileUploadCardEnabled) {
+        await replyCards(message, round, fallbackText, [
+          fileNoticeCard(downloadedFile.name, downloadedFile.bytes, downloadedFile.risks),
+        ], '文件提示卡片');
+      } else {
+        await reply(message, round, fallbackText);
+      }
+    } else {
+      await reply(message, round, [
+        `${title('🚀', '已提交给 DSH')} · ${sessionLabel(info.title)}${imageParts.length ? `（含 ${imageParts.length} 张图片）` : ''}`,
+        '> 本轮完成后我会在这里通知你；发送 /cancel 可以停止本轮。',
+      ].join('\n'));
+    }
     if (stale(ticket) || lifetime.signal.aborted || !policy.evaluate(parts(message)).accepted) {
       rounds.complete(round, 'interrupted');
       return;
@@ -404,6 +463,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const promptContent: PromptContentPart[] = [];
     if (content) promptContent.push({ type: 'text', text: content });
     promptContent.push(...imageParts);
+    if (filePart) promptContent.push(filePart);
     const request = { requestId: randomUUID(), sessionId, mode: 'queue' as const, content: promptContent };
     // The image bytes are the user's content, not diagnostics: keep them out
     // of the journal while retaining what kind of image was submitted.
@@ -411,7 +471,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
       ...request,
       content: promptContent.map(part => part.type === 'image'
         ? { type: 'image', mediaType: part.mediaType, ...(part.name ? { name: part.name } : {}), bytes: Buffer.byteLength(part.data, 'base64') }
-        : part),
+        : part.type === 'file'
+          ? { type: 'file', name: downloadedFile?.name, bytes: downloadedFile?.bytes, ...(downloadedFile?.risks.length ? { risks: downloadedFile.risks } : {}) }
+          : part),
     };
     // Register first: the turn may end before prompt() resolves.
     rounds.awaitTurn(round, request.requestId);
@@ -557,14 +619,22 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const ticket = generation;
     if (stale(ticket)) return;
     const images = Array.isArray(message.images) ? message.images : [];
-    const supported = message.msgtype === 'text' || message.msgtype === 'image' || message.msgtype === 'mixed';
+    const files = message.file ? [message.file] : [];
+    const supported = message.msgtype === 'text' || message.msgtype === 'image'
+      || message.msgtype === 'mixed' || message.msgtype === 'file';
     if (!supported) {
-      await reply(message, round, `${title('⚠️', '目前只支持文本和图片消息')}\n\n语音、文件暂时无法提交给 DSH。`);
+      await reply(message, round, `${title('⚠️', '目前只支持文本、图片和文件消息')}\n\n语音暂时无法提交给 DSH。`);
       rounds.complete(round, 'unsupported');
       return;
     }
     const content = message.text?.trim() ?? '';
-    if (!content && images.length === 0) {
+    if (message.msgtype === 'file' && files.length === 0) {
+      await replyFileProblem(message, round, `${title('⚠️', '无法提交文件')}\n\n文件消息缺少下载信息，请重新发送文件。`,
+        '文件消息缺少下载信息，请重新发送文件。');
+      rounds.complete(round, 'unsupported');
+      return;
+    }
+    if (!content && images.length === 0 && files.length === 0) {
       await reply(message, round, `${title('⚠️', '消息内容为空')}\n\n发送文字内容即可继续这个会话。`);
       rounds.complete(round, 'unsupported');
       return;
@@ -576,8 +646,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     await applyQuotedSession(message, round);
     if (stale(ticket)) return;
-    if (images.length > 0) {
-      await submitPrompt(message, round, content, images);
+    if (images.length > 0 || files.length > 0) {
+      await submitPrompt(message, round, content, images, files);
       return;
     }
     const command = parseCommand(content);
