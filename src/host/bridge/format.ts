@@ -626,12 +626,33 @@ function splitTableRowLine(line: TextLine, available: number): string[] | null {
   return rows.map((row, index) => render(row) + (index < rows.length - 1 ? newline : line.newline));
 }
 
+/** Cut `text` into pieces of at most `budget` UTF-8 bytes on code-point boundaries, ignoring Markdown. */
+function hardSplitBytes(text: string, budget: number): string[] {
+  const pieces: string[] = [];
+  let current = '';
+  let bytes = 0;
+  for (const char of text) {
+    const size = byteLength(char);
+    if (bytes + size > budget) {
+      pieces.push(current);
+      current = '';
+      bytes = 0;
+    }
+    current += char;
+    bytes += size;
+  }
+  if (current) pieces.push(current);
+  return pieces;
+}
+
 /** Split one outgoing message into several WeCom messages. Each chunk carries
  * a `（i/n）` prefix; a message that already fits is returned unchanged. */
 export function splitMessage(text: string, maxBytes: number): string[] {
   if (byteLength(text) <= maxBytes) return [text];
   const budget = Math.max(128, maxBytes - 16);
-  const parts = splitMarkdownBytes(text, budget);
+  // Pathological input (e.g. a 200 kB run of backticks or deeply nested quote
+  // markers) can defeat the Markdown-aware split; never emit an oversized chunk.
+  const parts = splitMarkdownBytes(text, budget).flatMap(part => byteLength(part) > budget ? hardSplitBytes(part, budget) : [part]);
   if (parts.length <= 1) return parts;
   return parts.map((part, index) => `（${index + 1}/${parts.length}）\n${part}`);
 }

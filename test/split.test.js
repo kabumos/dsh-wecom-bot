@@ -221,3 +221,11 @@ test('outbox splits a plain notice, keeps its order and leaves cards unsplit', a
   assert.equal(sent[0].body.msgtype, 'template_card');
   assert.equal(sent[0].body.template_card.task_id, 't1');
 });
+
+test('pathological Markdown can never produce an oversized chunk', () => {
+  for (const text of ['`'.repeat(50_000), '> '.repeat(1500) + 'x\n'.repeat(300)]) {
+    const parts = splitMessage(text, 3485);
+    assert.ok(parts.length > 1);
+    for (const part of parts) assert.ok(byteLength(part) <= 3485, `chunk of ${byteLength(part)} bytes`);
+  }
+});
