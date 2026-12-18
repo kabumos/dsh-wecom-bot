@@ -27,7 +27,7 @@ export interface SessionEvent {
     readonly name?: string;
     readonly content?: readonly ContentBlock[];
     readonly source?: { readonly kind: string; readonly rpcId?: string };
-    readonly message?: { readonly role?: string; readonly content?: readonly ContentBlock[] };
+    readonly message?: { readonly id?: string; readonly role?: string; readonly content?: readonly ContentBlock[] };
     readonly header?: { readonly config?: { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } };
     readonly provider?: string;
     readonly model?: string;

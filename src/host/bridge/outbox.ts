@@ -14,6 +14,8 @@ import { sessionNoticeFooter } from './notices.js';
 
 export type NoticeKind =
   | 'turn-complete' | 'session-error' | 'question' | 'review' | 'approval' | 'approval-request' | 'approval-waiting' | 'prompt-failed'
+  /** A finished reply re-sent on request from the DSH page's share action. */
+  | 'reply-share'
   /** Sent by the page when an operator authorizes a sender. */
   | 'authorized'
   /** Sent by the page when an operator moves a sender to another group. */
@@ -34,6 +36,8 @@ export interface Notice {
   readonly interactionNonce?: string;
   /** Sent instead of {@link text} when the client can show a card (approval buttons). */
   readonly card?: TemplateCard;
+  /** A one-off manual share to a non-administrator: no per-Session quote footer. */
+  readonly noFooter?: boolean;
   readonly roundIds?: readonly string[];
 }
 
@@ -135,7 +139,7 @@ export function createOutbox(options: {
   return {
     enqueue(notice) {
       if (closed) return;
-      const footer = notice.sessionId ? sessionNoticeFooter(notice.sessionId, notice.sessionTitle) : '';
+      const footer = notice.sessionId && notice.noFooter !== true ? sessionNoticeFooter(notice.sessionId, notice.sessionTitle) : '';
       const body = footer ? withoutTrailingQuotePointer(notice.text) : notice.text;
       // Leave room for the footer in every chunk. A card stays one message; its
       // text remains only the fallback body.

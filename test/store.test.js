@@ -765,3 +765,37 @@ test('a file without a settings block keeps its groups and gets the defaults', a
   assert.equal(store.group('g1').name, '朋友');
   assert.equal(store.label('user:alice'), '爱丽丝');
 });
+
+test('personal notice preferences default to all, are stored per userid and survive a reload', async () => {
+  const dir = await directory();
+  const store = createStore({ directory: dir, onError: fail });
+  await store.load();
+  assert.equal(store.notifyMode('alice'), 'all');
+  await store.setNotifyMode('alice', 'none');
+  await store.setNotifyMode('bob', 'interactive');
+  const parsed = JSON.parse(await readFile(store.file, 'utf8'));
+  assert.deepEqual(parsed.notifyModes, { alice: 'none', bob: 'interactive' }, 'all is the default and never stored');
+  const reloaded = createStore({ directory: dir, onError: fail });
+  await reloaded.load();
+  assert.equal(reloaded.notifyMode('alice'), 'none');
+  assert.equal(reloaded.notifyMode('bob'), 'interactive');
+  assert.equal(reloaded.notifyMode('carol'), 'all');
+  await reloaded.setNotifyMode('alice', 'all');
+  const after = JSON.parse(await readFile(store.file, 'utf8'));
+  assert.deepEqual(after.notifyModes, { bob: 'interactive' }, 'returning to all removes the entry');
+});
+
+test('unknown or malformed personal notice modes fall back to all', async () => {
+  const dir = await directory();
+  await writeFile(join(dir, 'settings.json'), JSON.stringify({
+    version: '0.5',
+    settings: {},
+    groups: [], bindings: [], labels: {}, adminDefaults: {},
+    notifyModes: { alice: 'nonsense', bob: 'none', '': 'interactive', carol: 1 },
+  }));
+  const store = createStore({ directory: dir, onError: fail });
+  await store.load();
+  assert.equal(store.notifyMode('alice'), 'all');
+  assert.equal(store.notifyMode('bob'), 'none');
+  assert.equal(store.notifyMode('carol'), 'all');
+});

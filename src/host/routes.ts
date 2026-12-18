@@ -1,4 +1,7 @@
-import { SESSION_OWNERS_ROUTE, STORE_ROUTE, STATE_ROUTE, type StoreOp, type StoreResponse } from '../shared/protocol.js';
+import {
+  RECONNECT_ROUTE, SESSION_OWNERS_ROUTE, SHARE_ROUTE, STORE_ROUTE, STATE_ROUTE,
+  isNotifyMode, type ReconnectResponse, type ShareReplyRequest, type ShareReplyResponse, type StoreOp, type StoreResponse,
+} from '../shared/protocol.js';
 import type { FetchRoute } from './dsh.js';
 import type { Runtime } from './runtime.js';
 
@@ -61,6 +64,74 @@ export function sessionOwnersRoute(runtime: Pick<Runtime, 'sessionOwners'>): Fet
 }
 
 /**
+ * `POST /api/wecom-bot/share` — the DSH page's "发送至企业微信" action.
+ *
+ * Same authenticated Connection Fetch channel as the settings routes: the DSH
+ * operator picks one finalized assistant message and the Host re-sends only
+ * its visible text to the chats that already receive this Session's notices.
+ */
+export function shareRoute(runtime: Pick<Runtime, 'shareReply'>): FetchRoute {
+  return {
+    path: SHARE_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    async fetch(request) {
+      let body: Partial<ShareReplyRequest> | undefined;
+      try {
+        body = await request.json() as Partial<ShareReplyRequest>;
+      } catch {
+        return json({ ok: false, error: '请求体不是 JSON。' } satisfies ShareReplyResponse, 400);
+      }
+      const sessionId = body && typeof body === 'object' ? body.sessionId : undefined;
+      const messageId = body && typeof body === 'object' ? body.messageId : undefined;
+      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200
+        || typeof messageId !== 'string' || !messageId || messageId.length > 200) {
+        return json({ ok: false, error: '缺少要发送的会话或回复。' } satisfies ShareReplyResponse, 400);
+      }
+      const rawRecipient: unknown = body && typeof body === 'object' ? body.recipient : undefined;
+      let recipient: ShareReplyRequest['recipient'];
+      if (rawRecipient !== undefined) {
+        const record = rawRecipient && typeof rawRecipient === 'object' && !Array.isArray(rawRecipient)
+          ? rawRecipient as Record<string, unknown> : undefined;
+        if (!record || (record.kind !== 'user' && record.kind !== 'group')
+          || typeof record.id !== 'string' || !record.id || record.id.length > 200) {
+          return json({ ok: false, error: '收件人不正确，请重新选择。' } satisfies ShareReplyResponse, 400);
+        }
+        recipient = { kind: record.kind, id: record.id };
+      }
+      try {
+        const result = await runtime.shareReply(sessionId, messageId, recipient);
+        return json(result, result.ok || result.needsRecipient ? 200 : 422);
+      } catch {
+        return json({ ok: false, error: '发送失败，请稍后重试。' } satisfies ShareReplyResponse, 500);
+      }
+    },
+  };
+}
+
+/**
+ * `POST /api/wecom-bot/reconnect` — the settings page's 「重新连接」 button.
+ *
+ * Same authenticated Connection Fetch channel as the other routes: rebuilds the
+ * WeCom connection with a fresh client so a retry-exhausted SDK starts over.
+ */
+export function reconnectRoute(runtime: Pick<Runtime, 'reconnect'>): FetchRoute {
+  return {
+    path: RECONNECT_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    async fetch() {
+      try {
+        const result = await runtime.reconnect();
+        return json(result, result.ok ? 200 : 422);
+      } catch {
+        return json({ ok: false, error: '重新连接失败，请稍后重试。' } satisfies ReconnectResponse, 500);
+      }
+    },
+  };
+}
+
+/**
  * Whether one parsed body entry is a store op this Host understands.
  *
  * Every {@link StoreOp} variant must be accepted here: the route rejects a whole
@@ -91,6 +162,8 @@ export function isStoreOp(value: unknown): value is StoreOp {
       return typeof record.key === 'string';
     case 'label.set':
       return typeof record.key === 'string' && typeof record.label === 'string';
+    case 'notify.set':
+      return typeof record.userId === 'string' && isNotifyMode(record.mode);
     // The field-by-field validation belongs to `validateSettingsPatch`: this
     // guard only answers "is this an op this Host knows at all".
     case 'settings.set':

@@ -61,5 +61,11 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
 
   export interface IconProps { size?: number; className?: string }
 
+  export function Tooltip(props: {
+    label: string;
+    side?: 'top' | 'bottom' | 'left' | 'right';
+    children: ReactElement;
+  }): ReactElement;
+
   export function writeClipboard(text: string): Promise<boolean>;
 }

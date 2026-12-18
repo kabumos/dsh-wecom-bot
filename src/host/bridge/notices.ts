@@ -3,9 +3,9 @@ import type { ApprovalRequest, Question, QuestionAnswerItem } from '../dsh.js';
 import type { CardClosure, CardMemo, CardRow } from './card-memory.js';
 import type { TurnSummary } from '../turns.js';
 import type { OperableGroup, OperableSession, SessionDescription } from './directory.js';
-import type { WorkspaceOption } from '../../shared/protocol.js';
+import type { NotifyMode, WorkspaceOption } from '../../shared/protocol.js';
 import { ADMIN_CARD_TTL_MS, PICKER_BUTTON_LIMIT, PICKER_LIST_LIMIT, PICKER_PAGE_SIZE, pickerPages, type AdminCardOutcome } from './admin-actions.js';
-import { APPROVE_BUTTON, DENY_BUTTON, CHECKBOX_KEY, CANCEL_BUTTON, MAX_CARD_BUTTONS, MAX_CHECKBOX_OPTIONS, MAX_SELECT_OPTIONS, MAX_SELECT_QUESTIONS, OTHER_ID, PLACEHOLDER_OPTION, SETTLED_BUTTON, SUBMIT_BUTTON, adminTaskId, approvalTaskId, optionButton, questionKey, questionTaskId } from './cards.js';
+import { APPROVE_BUTTON, DENY_BUTTON, CHECKBOX_KEY, CANCEL_BUTTON, MAX_CARD_BUTTONS, MAX_CHECKBOX_OPTIONS, MAX_SELECT_OPTIONS, MAX_SELECT_QUESTIONS, OTHER_ID, PLACEHOLDER_OPTION, SETTLED_BUTTON, SUBMIT_BUTTON, adminTaskId, approvalTaskId, notifyTaskId, optionButton, questionKey, questionTaskId } from './cards.js';
 import { formatFileSize, MAX_INBOUND_FILE_BYTES } from './files.js';
 import {
   byteLength, displayPath, displayTitle, formatContext, formatDuration, limitBytes, oneLine, sessionCode, sessionToken, shortId,
@@ -123,6 +123,7 @@ export const HELP_TEXT = [
   `- **/compact** — 压缩当前会话的上下文：${code('/compact')}（群聊里需要管理员）`,
   `- **/delete** — 归档当前会话，清空它的记忆：${code('/delete')} 后再发 ${code('/delete confirm')}（群聊里需要管理员）`,
   '- **/cancel** — 停止你的会话正在运行的回合',
+  '- **/notify** — 设置你在企业微信收到的通知：全部接收 / 部分接收（仅问答与审批）/ 完全不接收（单聊）',
   `- **/answer** — 回答 DSH 的提问：${code('/answer 验证码 选项序号或文字')}`,
   `- **/approve** — 允许本次工具调用：${code('/approve 验证码')}（管理员单聊，与 DSH 页面同时可用）`,
   `- **/deny** — 拒绝本次工具调用：${code('/deny 验证码')}`,
@@ -626,6 +627,23 @@ export function turnCompleteNotice(summary: TurnSummary, info: { readonly title:
   ].join('\n');
 }
 
+/**
+ * One assistant reply re-sent on request from the DSH page's share action.
+ * It carries the same body, session label and locator as a turn notice, so the
+ * reader can keep reading it in WeCom or forward it there.
+ */
+export function sharedReplyNotice(
+  sessionId: string, sessionTitle: string | null, workspace: string | undefined, text: string, quote = true,
+): string {
+  return [
+    `${title('📤', 'DSH 回复分享')} · ${sessionLabel(sessionTitle)}`,
+    ...(workspace ? [`> Workspace ${inline(workspace, 120)}`] : []),
+    '',
+    markdownBody(text, Infinity),
+    ...(quote ? ['', quotePointer(sessionId)] : []),
+  ].join('\n');
+}
+
 export function sessionErrorNotice(sessionId: string, sessionTitle: string | null, workspace?: string, failure?: { readonly code?: string; readonly status?: number }): string {
   return [
     `${title('❌', 'DSH 会话因错误终止')} · ${sessionLabel(sessionTitle)}`,
@@ -1105,6 +1123,94 @@ export function adminSettledCards(outcome: AdminCardOutcome, summary: string | u
     default:
       return settledCandidates('⌛ 已失效', '请求已超时或已处理，请重新发送 /new 或 /session。', taskId, '已失效');
   }
+}
+
+/** A person's notice preference in words, shared by the command, card and page. */
+export function notifyPreferenceLabel(mode: NotifyMode): string {
+  switch (mode) {
+    case 'interactive': return '部分接收（仅问答与审批）';
+    case 'none': return '完全不接收';
+    default: return '全部接收';
+  }
+}
+
+/** The text fallback and `/notify` with no argument: current value plus the choices. */
+export function notifySettingsText(mode: NotifyMode): string {
+  return [
+    title('🔔', '企业微信通知偏好'),
+    '',
+    `- ${field('当前', notifyPreferenceLabel(mode))}`,
+    '',
+    '1. 全部接收 — 本轮结果、错误、提问和审批都通知',
+    '2. 部分接收（仅问答与审批） — 只通知需要回答或决定的问题和审批',
+    '3. 完全不接收 — 不再自动通知（手动「发送至企业微信」和系统通知仍可用）',
+    '',
+    '点下面的按钮选择，或发送 /notify 1、/notify 2、/notify 3 修改；只影响你个人。',
+  ].join('\n');
+}
+
+/** A `/notify` sent in a group chat: personal preferences belong to private chats. */
+export function notifyPrivateOnlyText(): string {
+  return [
+    title('🔔', '请在单聊设置通知偏好'),
+    '> 发送 /notify 和管理员的单聊沟通即可修改你自己的企业微信通知偏好；群聊不保存个人设置。',
+  ].join('\n');
+}
+
+/** A `/notify` argument that is neither 1/2/3 nor a mode name. */
+export function notifyInvalidText(): string {
+  return [
+    title('⚠️', '无法识别的通知偏好'),
+    `> 发送 ${code('/notify')} 查看当前设置并用卡片选择，或发送 ${code('/notify 1')}（全部接收）、${code('/notify 2')}（部分接收）、${code('/notify 3')}（完全不接收）。`,
+  ].join('\n');
+}
+
+/** The typed `/notify 1/2/3` confirmation. */
+export function notifySavedText(mode: NotifyMode): string {
+  return [
+    title('✅', '已更新通知偏好'),
+    '',
+    `- ${field('当前', notifyPreferenceLabel(mode))}`,
+    '',
+    '之后发给你的自动通知按这个偏好处理；发送 /notify 可再次修改。',
+  ].join('\n');
+}
+
+/** The preference card behind `/notify`; the owner is checked when it is tapped. */
+export function notifyPreferenceCard(mode: NotifyMode, nonce: string): TemplateCard {
+  const options: readonly (readonly [NotifyMode, string, string])[] = [
+    ['all', '全部接收', '结果、错误、提问和审批都通知'],
+    ['interactive', '部分接收', '只通知问答与审批'],
+    ['none', '完全不接收', '不发送自动通知'],
+  ];
+  return {
+    card_type: 'button_interaction',
+    main_title: {
+      title: '🔔 企业微信通知偏好',
+      desc: cardText(`当前：${notifyPreferenceLabel(mode)} · 只影响你个人`, 90),
+    },
+    sub_title_text: '选择你希望在企业微信收到的自动通知',
+    horizontal_content_list: options.map(([, label, detail], index) => ({
+      keyname: `选项${index + 1}`,
+      value: cardText(`${label} — ${detail}`, 78),
+    })),
+    button_list: [
+      ...options.map(([, label], index) => ({ text: label, key: optionButton(index), style: 1 })),
+      { text: '取消', key: CANCEL_BUTTON, style: 4 },
+    ],
+    task_id: notifyTaskId(nonce),
+  };
+}
+
+/** The inert card that replaces a tapped `/notify` card. */
+export function notifySettledCards(outcome: 'saved' | 'cancelled' | 'stale', mode: NotifyMode, taskId: string): TemplateCard[] {
+  if (outcome === 'saved') {
+    return settledCandidates(`✅ 已设为 ${notifyPreferenceLabel(mode)}`, '之后发给你的自动通知按这个偏好处理', taskId, '已保存');
+  }
+  if (outcome === 'cancelled') {
+    return settledCandidates('↩️ 未修改', `当前：${notifyPreferenceLabel(mode)}`, taskId, '未修改');
+  }
+  return settledCandidates('⌛ 已失效', '请重新发送 /notify 修改通知偏好', taskId, '已失效');
 }
 
 /** How a request ended, for a card that outlived it: what it was settled with and what to say. */

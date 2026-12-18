@@ -27,7 +27,7 @@
 import type { PluginConfig } from './config.js';
 import type { HostContext, Logger } from './dsh.js';
 import { createJournal, pluginHome } from './journal.js';
-import { sessionOwnersRoute, storeRoute, stateRoute } from './routes.js';
+import { reconnectRoute, sessionOwnersRoute, shareRoute, storeRoute, stateRoute } from './routes.js';
 import { createRuntime, type Runtime } from './runtime.js';
 import { join } from 'node:path';
 
@@ -52,6 +52,8 @@ export function apply(ctx: HostContext, config: PluginConfig): void {
     const removeState = ctx.connection.fetch.register(stateRoute(runtime));
     const removeStore = ctx.connection.fetch.register(storeRoute(runtime));
     const removeSessionOwners = ctx.connection.fetch.register(sessionOwnersRoute(runtime));
+    const removeShare = ctx.connection.fetch.register(shareRoute(runtime));
+    const removeReconnect = ctx.connection.fetch.register(reconnectRoute(runtime));
     try {
       await runtime.start();
     } catch (error) {
@@ -66,6 +68,8 @@ export function apply(ctx: HostContext, config: PluginConfig): void {
       await removeState();
       await removeStore();
       await removeSessionOwners();
+      await removeShare();
+      await removeReconnect();
       journal.write({ event: 'plugin.stop' });
       await journal.close();
     };

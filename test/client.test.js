@@ -30,6 +30,7 @@ const primitives = new Proxy({
       footer)
     : null),
   writeClipboard: async () => true,
+  Tooltip: ({ label, children }) => h('span', { 'data-tooltip': label }, children),
 }, { get: (target, key) => target[key] ?? (() => null) });
 
 const STATE = {
@@ -116,7 +117,7 @@ const STATE = {
     logRetentionDays: 14,
     fileUploadCardEnabled: true,
   },
-  admins: [{ id: 'alice', label: '', displayName: 'alice' }],
+  admins: [{ id: 'alice', label: '', displayName: 'alice', notifyMode: 'all' }],
   notices: [],
   journal: { enabled: true, directory: '/Users/me/.dsh/wecom-bot/logs', file: '/Users/me/.dsh/wecom-bot/logs/2026-10-16.jsonl', retentionDays: 14 },
 };
@@ -126,7 +127,8 @@ const withSettings = patch => ({ ...STATE, settings: { ...STATE.settings, ...pat
 
 function mount({
   stored = {}, secretConfigured = true, state = STATE, postError, postGate, navigation = true,
-  sessionOwners = { owners: {} },
+  sessionOwners = { owners: {} }, shareResult = { ok: true, chats: 1 }, shareResults, shareGate,
+  reconnectResult = { ok: true }, reconnectGate,
 } = {}) {
   let current = state;
   let entry;
@@ -147,6 +149,23 @@ function mount({
       fetches.push({ url, options });
       if (typeof url === 'string' && url.includes('session-owners')) {
         return { ok: true, status: 200, json: async () => sessionOwners };
+      }
+      if (typeof url === 'string' && url.includes('wecom-bot/share')) {
+        if (shareGate) await shareGate;
+        const result = shareResults?.length ? shareResults.shift() : shareResult;
+        return {
+          ok: result.ok !== false || result.needsRecipient === true,
+          status: result.ok === false && !result.needsRecipient ? 422 : 200,
+          json: async () => result,
+        };
+      }
+      if (typeof url === 'string' && url.includes('wecom-bot/reconnect')) {
+        if (reconnectGate) await reconnectGate;
+        return {
+          ok: reconnectResult.ok !== false,
+          status: reconnectResult.ok === false ? 422 : 200,
+          json: async () => reconnectResult,
+        };
       }
       let body = current;
       if (options?.method === 'POST') {
@@ -259,9 +278,49 @@ test('registers on the bundle homepage slot with the static module format', () =
   assert.equal(harness.style.length, 1, 'stylesheet inserted once');
 });
 
+test('连接 shows 重新连接 before 编辑 only while the connection is unhealthy, and it triggers a reconnect without editing the Config', async () => {
+  const online = mount({ stored: { botId: 'bot' } });
+  let renderer = await render(online);
+  assert.equal(renderer.root.findAll(node => node.type === 'button' && node.props['aria-label'] === '重新连接').length, 0);
+  assert.ok(buttonByLabel(renderer.root, '编辑连接'));
+
+  const offlineState = { ...STATE, connection: { phase: 'offline', since: Date.now() - 60_000, detail: '多次重连失败，已停止重连' } };
+  const harness = mount({ state: offlineState, stored: { botId: 'bot' } });
+  renderer = await render(harness);
+  const buttons = renderer.root.findAll(node => node.type === 'button').map(node => node.props['aria-label']);
+  assert.ok(buttons.indexOf('重新连接') < buttons.indexOf('编辑连接'), '重新连接 sits left of 编辑');
+  await act(async () => { buttonByLabel(renderer.root, '重新连接').props.onClick(); await new Promise(resolve => setImmediate(resolve)); });
+  const call = harness.fetches.find(item => item.url.includes('wecom-bot/reconnect'));
+  assert.ok(call, 'the button posts to the reconnect route');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(harness.mutations.length, 0, 'reconnecting never rewrites the plugin Config');
+  assert.ok(harness.fetches.some(item => item.url.includes('wecom-bot/state') && item.url.includes('refresh=1')), 'the status is re-read');
+  for (const phase of ['reconnecting', 'displaced', 'error']) {
+    const other = mount({ state: { ...STATE, connection: { phase, since: Date.now() } }, stored: { botId: 'bot' } });
+    const otherRenderer = await render(other);
+    assert.ok(buttonByLabel(otherRenderer.root, '重新连接'), `${phase} shows 重新连接`);
+  }
+  for (const phase of ['connecting', 'unconfigured', 'invalid']) {
+    const other = mount({ state: { ...STATE, connection: { phase, since: Date.now() } }, stored: { botId: 'bot' } });
+    const otherRenderer = await render(other);
+    assert.equal(otherRenderer.root.findAll(node => node.type === 'button' && node.props['aria-label'] === '重新连接').length, 0, `${phase} hides 重新连接`);
+  }
+});
+
+test('a failed 重新连接 shows the Host error beside the status', async () => {
+  const harness = mount({
+    stored: { botId: 'bot' },
+    state: { ...STATE, connection: { phase: 'offline', since: Date.now() - 60_000 } },
+    reconnectResult: { ok: false, error: '读取 DSH 凭据失败' },
+  });
+  const renderer = await render(harness);
+  await act(async () => { buttonByLabel(renderer.root, '重新连接').props.onClick(); await new Promise(resolve => setImmediate(resolve)); });
+  assert.ok(text(renderer.toJSON()).includes('读取 DSH 凭据失败'));
+});
+
 test('the DSH Session list shows the local operator note as a marker, not in the title', async () => {
   const harness = mount({ sessionOwners: { owners: { 'session-aaaa': '小胖', 'session-bbbb': '群聊备注' } } });
-  assert.deepEqual([...new Set(harness.injectedSlots)], ['plugins.bundle.config', 'sidebar.workspaces']);
+  assert.deepEqual([...new Set(harness.injectedSlots)], ['plugins.bundle.config', 'sidebar.workspaces', 'conversation.chat.assistant-actions']);
   const row = harness.registrations.get('sidebar.session.row.trailing:wecom-bot.owner');
   assert.ok(row, 'the trailing row slot is registered');
   assert.equal(row.options.order, 50);
@@ -530,7 +589,10 @@ test('the person dialog has one current group selector and no duplicated Session
   const dialog = root.find(node => node.type === 'div' && node.props.role === 'dialog');
   assert.ok(text(dialog).includes('企业微信 ID'));
   for (const duplicate of ['企业微信插件开发', 'DeepSeek Reasoner', '12.3k / 200k', '移动到分组']) assert.equal(text(dialog).includes(duplicate), false, duplicate);
-  assert.equal(dialog.findAllByType('select').length, 1);
+  assert.equal(dialog.findAllByType('select').length, 2, 'the group selector plus the notice preference');
+  assert.equal(byLabel(dialog, 'alice 的企业微信通知偏好').props.value, 'all');
+  assert.equal(dialog.findAll(node => node.type === 'select' && node.props['aria-label'] === 'alice 的所属分组').length, 1,
+    'only one current-group selector');
   const picker = byLabel(dialog, 'alice 的所属分组');
   assert.equal(picker.props.value, 'default');
   await act(async () => { picker.props.onChange({ target: { value: 'default' } }); });
@@ -794,6 +856,47 @@ test('the file upload notice card switch is on by default and writes immediately
   assert.deepEqual(posts(off).at(-1), [{ op: 'settings.set', patch: { fileUploadCardEnabled: true } }]);
   renderer.unmount();
   offRenderer.unmount();
+});
+
+test('each administrator has their own notice preference defaulting to all, written per userid', async () => {
+  const two = { ...STATE, settings: { ...STATE.settings, adminUserIds: ['alice', 'bob'] }, admins: [
+    { id: 'alice', label: '', displayName: 'alice', notifyMode: 'all' },
+    { id: 'bob', label: '', displayName: 'bob', notifyMode: 'none' },
+  ] };
+  const harness = mount({ state: two });
+  const renderer = await render(harness);
+  const root = renderer.root;
+  const select = byLabel(root, '管理员 alice 的企业微信通知偏好');
+  assert.equal(select.props.value, 'all', 'all is the default');
+  assert.equal(byLabel(root, '管理员 bob 的企业微信通知偏好').props.value, 'none', 'bob has his own value');
+  assert.deepEqual(select.findAll(node => node.type === 'option').map(node => [node.props.value, text(node)]), [
+    ['all', '全部接收'],
+    ['interactive', '部分接收（仅问答与审批）'],
+    ['none', '完全不接收'],
+  ]);
+  await act(async () => { select.props.onChange({ target: { value: 'interactive' } }); });
+  await flush();
+  assert.deepEqual(posts(harness).at(-1), [{ op: 'notify.set', userId: 'alice', mode: 'interactive' }],
+    'choosing a mode saves only that person and writes immediately');
+  assert.equal(text(renderer.toJSON()).includes('非企业微信发起的会话'), false, 'the old global selector is gone');
+  renderer.unmount();
+  const one = mount({ state: withSettings({ adminUserIds: ['alice'] }) });
+  const oneRenderer = await render(one);
+  assert.ok(byLabel(oneRenderer.root, '管理员 alice 的企业微信通知偏好'));
+  assert.ok(text(oneRenderer.toJSON()).includes('/notify'));
+  oneRenderer.unmount();
+});
+
+test('a member details dialog shows the notice preference for a person but not for a group', async () => {
+  const harness = mount();
+  const renderer = await openDefaultGroup(harness);
+  await act(async () => { buttonByLabel(renderer.root, '爱丽丝 的详情').props.onClick(); });
+  const select = byLabel(renderer.root, 'alice 的企业微信通知偏好');
+  assert.equal(select.props.value, 'all');
+  await act(async () => { select.props.onChange({ target: { value: 'none' } }); });
+  await flush();
+  assert.deepEqual(posts(harness).at(-1), [{ op: 'notify.set', userId: 'alice', mode: 'none' }]);
+  renderer.unmount();
 });
 
 const openAdvanced = async root => {
@@ -1115,5 +1218,112 @@ test('notice banners and a failing group Workspace are surfaced on the page', as
   assert.ok(text(renderer.toJSON()).includes('管理员会收到所有 Workspace 的会话通知'));
   await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
   assert.ok(text(renderer.toJSON()).includes('Workspace 目录不存在或不是目录：/nope'));
+  renderer.unmount();
+});
+
+const shareAction = (harness, messageId = 'm-1') => {
+  const entry = harness.registrations.get('conversation.chat.assistant-actions:wecom-bot.share');
+  assert.ok(entry, 'the assistant-actions slot is registered');
+  return { entry, injected: entry.options.inject('session-aaaa'), messageId };
+};
+
+test('each assistant message gets a share action that re-sends that message to WeCom', async () => {
+  const harness = mount();
+  const { entry, injected, messageId } = shareAction(harness);
+  assert.equal(entry.options.name, 'conversation.chat.assistant-actions');
+  assert.equal(entry.options.order, 30);
+  assert.equal(typeof injected.share, 'function');
+
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(h('div', null, React.createElement(entry.component, { sessionId: 'session-aaaa', messageId, ...injected })));
+  });
+  const button = buttonByLabel(renderer.root, '发送至企业微信');
+  assert.equal(button.props.disabled, false);
+  await act(async () => { button.props.onClick(); });
+  for (let i = 0; i < 4; i++) await flush();
+  const call = harness.fetches.find(item => item.url === 'api/wecom-bot/share');
+  assert.ok(call, 'the click posts to the share route');
+  assert.equal(call.options.method, 'POST');
+  assert.deepEqual(JSON.parse(call.options.body), { sessionId: 'session-aaaa', messageId });
+  assert.ok(text(renderer.toJSON()).includes('已发送至企业微信'), 'the outcome is visible beside the action');
+  assert.equal(harness.fetches.some(item => item.url === 'api/wecom-bot/store'), false, 'sharing never edits the plugin store');
+  renderer.unmount();
+});
+
+test('a refused share keeps the button usable and shows the Host message', async () => {
+  const harness = mount({ shareResult: { ok: false, error: '企业微信机器人尚未连接，无法发送，请稍后重试。' } });
+  const { entry, injected } = shareAction(harness);
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(h('div', null, React.createElement(entry.component, { sessionId: 'session-aaaa', messageId: 'm-1', ...injected })));
+  });
+  await act(async () => { buttonByLabel(renderer.root, '发送至企业微信').props.onClick(); });
+  await flush();
+  for (let i = 0; i < 3; i++) await flush();
+  assert.ok(text(renderer.toJSON()).includes('企业微信机器人尚未连接，无法发送，请稍后重试。'));
+  const button = buttonByLabel(renderer.root, '发送至企业微信');
+  assert.equal(button.props.disabled, false, 'the operator can retry');
+  renderer.unmount();
+});
+
+test('a share in flight disables the action and ignores a second click', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const harness = mount({ shareGate: gate });
+  const { entry, injected } = shareAction(harness);
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(h('div', null, React.createElement(entry.component, { sessionId: 'session-aaaa', messageId: 'm-1', ...injected })));
+  });
+  const button = buttonByLabel(renderer.root, '发送至企业微信');
+  await act(async () => { button.props.onClick(); button.props.onClick(); });
+  await flush();
+  assert.equal(harness.fetches.filter(item => item.url === 'api/wecom-bot/share').length, 1);
+  const busy = buttonByLabel(renderer.root, '发送至企业微信');
+  assert.equal(busy.props.disabled, true);
+  assert.equal(busy.props['data-action-ongoing'], '', 'the row stays revealed while sending');
+  release();
+  for (let i = 0; i < 4; i++) await flush();
+  assert.equal(buttonByLabel(renderer.root, '发送至企业微信').props.disabled, false);
+  renderer.unmount();
+});
+
+test('an unbound share opens a recipient picker and sends only to the chosen person', async () => {
+  const harness = mount({
+    shareResults: [
+      {
+        ok: false, error: '', needsRecipient: true, candidates: [
+          { kind: 'user', id: 'alice', label: '爱丽丝', admin: false },
+          { kind: 'user', id: 'root', label: '管理员甲', admin: true },
+          { kind: 'group', id: 'group-1', label: '研发群', admin: false },
+        ],
+      },
+      { ok: true, sentTo: '爱丽丝' },
+    ],
+  });
+  const { entry, injected } = shareAction(harness);
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(h('div', null, React.createElement(entry.component, { sessionId: 'session-aaaa', messageId: 'm-1', ...injected })));
+  });
+  await act(async () => { buttonByLabel(renderer.root, '发送至企业微信').props.onClick(); });
+  for (let i = 0; i < 4; i++) await flush();
+  assert.equal(harness.fetches.filter(item => item.url === 'api/wecom-bot/share').length, 1,
+    'the first click only asks who should receive it');
+  const picker = renderer.root.find(node => node.type === 'div' && node.props['aria-label'] === '选择企业微信收件人');
+  const listed = text(picker);
+  assert.ok(listed.includes('爱丽丝') && listed.includes('管理员甲') && listed.includes('研发群'));
+  assert.ok(listed.includes('管理员') && listed.includes('群聊') && listed.includes('成员'), 'admins and group chats are marked');
+  await act(async () => { buttonWithText(picker, '爱丽丝').props.onClick(); });
+  for (let i = 0; i < 4; i++) await flush();
+  const calls = harness.fetches.filter(item => item.url === 'api/wecom-bot/share');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    sessionId: 'session-aaaa', messageId: 'm-1', recipient: { kind: 'user', id: 'alice' },
+  });
+  assert.ok(text(renderer.toJSON()).includes('已发送至企业微信 · 爱丽丝'));
+  assert.equal(renderer.root.findAll(node => node.type === 'div' && node.props['aria-label'] === '选择企业微信收件人').length, 0,
+    'the picker closes after one choice');
   renderer.unmount();
 });

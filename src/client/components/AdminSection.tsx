@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { BridgeStateView, GroupView } from '../../shared/protocol.ts';
+import type { BridgeStateView, GroupView, NotifyMode } from '../../shared/protocol.ts';
 import { useStoreApply, useStoreSettingsSave } from '../hooks.ts';
-import { addMember, displayPath, personKey, scopeIncludes, scopeSummary, setLabel, toggle, toggleScope } from '../model.ts';
+import { addMember, displayPath, personKey, scopeIncludes, scopeSummary, setLabel, setNotifyMode, toggle, toggleScope } from '../model.ts';
 import { IconChevronRight, IconPlus } from './icons.tsx';
 import { Dialog, Editor, FactRow, FormFooter, Notice, PersonButton, PersonDialog, Section, Select } from './ui.tsx';
 
@@ -56,7 +56,8 @@ export function AdminSection({ state, disabled, onChanged }: {
    * change. Only the array that moved is part of the patch.
    */
   const apply = async (patch: Partial<{
-    adminUserIds: string[]; adminBroadcastMuted: string[]; adminWorkspaces: string[]; fileUploadCardEnabled: boolean;
+    adminUserIds: string[]; adminBroadcastMuted: string[]; adminWorkspaces: string[];
+    fileUploadCardEnabled: boolean;
   }>): Promise<void> => {
     setDraft(current => ({ ...current, ...patch }));
     if (!(await save.save(patch))) {
@@ -74,7 +75,7 @@ export function AdminSection({ state, disabled, onChanged }: {
       id="admins"
       title="管理员"
       count={draft.adminUserIds.length ? `${draft.adminUserIds.length} 人` : undefined}
-      description="可以在单聊中新建或切换会话（/new、/session）、审批工具调用，并接收通知范围内所有会话的通知。关闭某位管理员的广播后，TA 不再收到其他会话的结果、提问、审批和错误；自己的会话与系统通知仍照常接收。管理员无需加入分组。"
+      description="可以在单聊中新建或切换会话（/new、/session）、审批工具调用，并按下方通知设置接收通知范围内会话的通知。关闭某位管理员的广播后，TA 不再收到其他会话的结果、提问、审批和错误；自己的会话与系统通知仍照常接收。管理员无需加入分组。"
       actions={
         <Button variant="outline" size="sm" icon={<IconPlus size={14} />} disabled={busy} aria-label="添加管理员" onClick={() => setPicking(true)}>
           添加
@@ -83,6 +84,10 @@ export function AdminSection({ state, disabled, onChanged }: {
     >
       {routing.error && <Notice tone="error">{routing.error}</Notice>}
       {save.error && <Notice tone="error">{save.error}</Notice>}
+
+      <p className="wcb-hint">
+        每位成员、每位管理员都有自己独立的「企业微信通知偏好」：全部接收 / 部分接收（仅问答与审批）/ 完全不接收，默认全部接收。用户可在企微单聊发送 /notify 设置，管理员和成员也可以在各自名称旁的「通知偏好」下拉框修改。个人偏好只影响发给本人的自动通知（自己的会话与管理员广播都包括），手动「发送至企业微信」和系统通知不受影响。
+      </p>
 
       <div className="wcb-switch-row">
         <Switch
@@ -110,10 +115,12 @@ export function AdminSection({ state, disabled, onChanged }: {
                 groupName={known.get(id)?.groupName}
                 groups={groups}
                 broadcastMuted={draft.adminBroadcastMuted.includes(id)}
+                notifyMode={known.get(id)?.notifyMode ?? 'all'}
                 disabled={busy || routing.busy === personKey('user', id)}
                 onAssign={groupId => routing.apply(personKey('user', id), [addMember(groupId, 'user', id)])}
                 onNote={next => { void routing.apply(personKey('user', id), [setLabel(personKey('user', id), next)]); }}
                 onBroadcast={next => { void apply({ adminBroadcastMuted: toggle(draft.adminBroadcastMuted, id, !next) }); }}
+                onNotify={next => { void routing.apply(personKey('user', id), [setNotifyMode(id, next)]); }}
                 onRemove={() => { void apply({
                   adminUserIds: toggle(draft.adminUserIds, id, false),
                   ...(draft.adminBroadcastMuted.includes(id)
@@ -255,16 +262,18 @@ function AdminPicker({ open, state, current, onClose, onPick }: {
 }
 
 /** The name opens the details; an unassigned administrator can join a group explicitly. */
-function AdminRow({ id, label, groupName, groups, broadcastMuted, disabled, onAssign, onNote, onBroadcast, onRemove }: {
+function AdminRow({ id, label, groupName, groups, broadcastMuted, notifyMode, disabled, onAssign, onNote, onBroadcast, onNotify, onRemove }: {
   id: string;
   label: string;
   groupName?: string;
   groups: readonly Pick<GroupView, 'id' | 'name'>[];
   broadcastMuted: boolean;
+  notifyMode: NotifyMode;
   disabled: boolean;
   onAssign(groupId: string): Promise<unknown>;
   onNote(next: string): void;
   onBroadcast(next: boolean): void;
+  onNotify(next: NotifyMode): void;
   onRemove(): void;
 }) {
   const [details, setDetails] = useState(false);
@@ -294,6 +303,19 @@ function AdminRow({ id, label, groupName, groups, broadcastMuted, disabled, onAs
         />
         <span>{broadcastMuted ? '不接收其他会话广播' : '接收其他会话广播'}</span>
       </div>
+      <label className="wcb-field">
+        <span className="wcb-field-label">企业微信通知偏好</span>
+        <Select
+          value={notifyMode}
+          disabled={disabled}
+          aria-label={`管理员 ${name} 的企业微信通知偏好`}
+          onChange={event => { onNotify(event.target.value as NotifyMode); }}
+        >
+          <option value="all">全部接收</option>
+          <option value="interactive">部分接收（仅问答与审批）</option>
+          <option value="none">完全不接收</option>
+        </Select>
+      </label>
       {assigning && !groupName && (
         <Editor>
           <label className="wcb-field">

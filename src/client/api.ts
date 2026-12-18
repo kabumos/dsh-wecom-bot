@@ -1,7 +1,8 @@
 /** Network helpers: the plugin's state route and DSH credential Remotes. */
 import {
-  SESSION_OWNERS_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type SessionOwnersView,
-  type StoreOp, type StoreResponse,
+  RECONNECT_ROUTE, SESSION_OWNERS_ROUTE, SHARE_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView,
+  type ReconnectResponse, type SessionOwnersView, type ShareRecipient, type ShareReplyResponse, type StoreOp,
+  type StoreResponse,
 } from '../shared/protocol.ts';
 import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.ts';
 
@@ -9,6 +10,8 @@ import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.
 export const STATE_URL = STATE_ROUTE.replace(/^\//, '');
 export const STORE_URL = STORE_ROUTE.replace(/^\//, '');
 export const SESSION_OWNERS_URL = SESSION_OWNERS_ROUTE.replace(/^\//, '');
+export const SHARE_URL = SHARE_ROUTE.replace(/^\//, '');
+export const RECONNECT_URL = RECONNECT_ROUTE.replace(/^\//, '');
 
 export async function fetchState(refresh: boolean, signal?: AbortSignal): Promise<BridgeStateView> {
   const response = await fetch(`${STATE_URL}${refresh ? '?refresh=1' : ''}`, {
@@ -34,6 +37,69 @@ export async function fetchSessionOwners(signal?: AbortSignal): Promise<SessionO
     }
   }
   return { owners };
+}
+
+/** Ask the Host to re-send one finalized assistant reply to WeCom. */
+export async function shareReplyToWecom(
+  sessionId: string, messageId: string, recipient?: ShareRecipient,
+): Promise<ShareReplyResponse> {
+  let response: Response;
+  try {
+    response = await fetch(SHARE_URL, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, messageId, ...(recipient ? { recipient } : {}) }),
+    });
+  } catch {
+    return { ok: false, error: '无法连接插件后台，请确认 DSH 仍在运行。' };
+  }
+  if (response.status === 401 || response.status === 403) return { ok: false, error: 'DSH 登录已失效，请刷新页面。' };
+  if (response.status === 404) return { ok: false, error: '插件后台尚未加载新版本，请重启 DSH 后再试。' };
+  let body: Partial<ShareReplyResponse> | undefined;
+  try {
+    body = await response.json() as Partial<ShareReplyResponse>;
+  } catch {
+    body = undefined;
+  }
+  if (!response.ok || (!body?.ok && !body?.needsRecipient)) {
+    const error = typeof body?.error === 'string' && body.error ? body.error : `发送失败（HTTP ${response.status}）。`;
+    return { ok: false, error };
+  }
+  if (body?.needsRecipient) {
+    const candidates = Array.isArray(body.candidates) ? body.candidates.filter(item => (
+      item && typeof item === 'object'
+      && (item.kind === 'user' || item.kind === 'group')
+      && typeof item.id === 'string' && typeof item.label === 'string'
+      && typeof item.admin === 'boolean'
+    )) : [];
+    return { ok: false, needsRecipient: true, candidates };
+  }
+  return { ok: true, ...(typeof body?.sentTo === 'string' ? { sentTo: body.sentTo } : {}) };
+}
+
+/** Ask the Host to rebuild the WeCom connection with a fresh client. */
+export async function reconnectBot(): Promise<ReconnectResponse> {
+  let response: Response;
+  try {
+    response = await fetch(RECONNECT_URL, { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    return { ok: false, error: '无法连接插件后台，请确认 DSH 仍在运行。' };
+  }
+  if (response.status === 401 || response.status === 403) return { ok: false, error: 'DSH 登录已失效，请刷新页面。' };
+  if (response.status === 404) return { ok: false, error: '插件后台尚未加载新版本，请重启 DSH 后再试。' };
+  let body: Partial<ReconnectResponse> | undefined;
+  try {
+    body = await response.json() as Partial<ReconnectResponse>;
+  } catch {
+    body = undefined;
+  }
+  if (!response.ok || !body?.ok) {
+    const error = typeof body?.error === 'string' && body.error ? body.error : `重新连接失败（HTTP ${response.status}）。`;
+    return { ok: false, error };
+  }
+  return { ok: true };
 }
 
 /** Apply group/member edits immediately; the Host answers with the fresh table. */

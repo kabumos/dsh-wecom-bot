@@ -6,7 +6,7 @@
 import type {
   AgentPresetOption, BindingKind, ContextUsage, GroupMemberView, GroupView,
   ModelCatalogView, ModelChoice, ModelSelection, PermissionMode, PresetCatalogView, StoreOp,
-  StoreSettings, StoreSettingsPatch,
+  NotifyMode, StoreSettings, StoreSettingsPatch,
 } from '../shared/protocol.ts';
 import {
   FULL_ACCESS_MODE, DEFAULT_ANSWER_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS, DEFAULT_LOG_RETENTION_DAYS, DEFAULT_SECRET_REF,
@@ -432,6 +432,11 @@ export function updateMember(key: string, patch: { groupId?: string }): StoreOp 
 /** Set (or clear) a person's 备注; works for members and administrators alike. */
 export function setLabel(key: string, label: string): StoreOp {
   return { op: 'label.set', key, label };
+}
+
+/** Set one person's own automatic-notice preference (default 全部接收). */
+export function setNotifyMode(userId: string, mode: NotifyMode): StoreOp {
+  return { op: 'notify.set', userId, mode };
 }
 
 export function removeMember(key: string): StoreOp {
