@@ -17,6 +17,8 @@
  */
 import { CONFIG_NAMESPACE, PACKAGE_NAME } from '../shared/protocol.ts';
 import { SettingsPage } from './components/SettingsPage.tsx';
+import { SessionOwnerHoverMark, SessionOwnerRowMark, type SessionOwnerSlotProps } from './components/SessionOwnerMark.tsx';
+import { createSessionOwnerStore } from './session-owners.ts';
 import { insertStyles } from './styles.ts';
 import type { ClientContext, ClientRemote, ConfigForms, SessionNavigation, SlotProps, SlotRegistry } from './types.ts';
 
@@ -42,4 +44,21 @@ export function apply(ctx: ClientContext): void {
     { name: 'plugins.bundle.config', key: PACKAGE_NAME },
     ({ view }: SlotProps) => (view === 'page' ? <SettingsPage scope={forms.get(CONFIG_NAMESPACE)} remote={remote} onOpenSession={openSession} /> : null),
   ))), 'wecom-bot: plugin homepage');
+  // Display-only owner notes in DSH's Session list. They are read from the
+  // authenticated local route and never enter titles, prompts or WeCom messages.
+  const owners = createSessionOwnerStore();
+  ctx.effect(() => owners.start(), 'wecom-bot: session owner poller');
+  const ownerInjected = (): Pick<SessionOwnerSlotProps, 'owners'> => ({ owners });
+  ctx.effect(() => slots.inject('sidebar.workspaces', () => {
+    const disposeRow = slots.register<SessionOwnerSlotProps>({
+      name: 'sidebar.session.row.trailing', id: 'wecom-bot.owner', order: 50, inject: ownerInjected,
+    }, SessionOwnerRowMark);
+    const disposeHover = slots.register<SessionOwnerSlotProps>({
+      name: 'sidebar.session.row.hover', id: 'wecom-bot.owner', order: 50, inject: ownerInjected,
+    }, SessionOwnerHoverMark);
+    return () => {
+      disposeRow();
+      disposeHover();
+    };
+  }), 'wecom-bot: session owner marks');
 }

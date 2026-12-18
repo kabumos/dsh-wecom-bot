@@ -1,6 +1,7 @@
 /** Network helpers: the plugin's state route and DSH credential Remotes. */
 import {
-  RECONNECT_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type ReconnectResponse, type StoreOp, type StoreResponse,
+  RECONNECT_ROUTE, SESSION_OWNERS_ROUTE, STORE_ROUTE, STATE_ROUTE, type BridgeStateView, type ReconnectResponse,
+  type SessionOwnersView, type StoreOp, type StoreResponse,
 } from '../shared/protocol.ts';
 import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.ts';
 
@@ -8,6 +9,7 @@ import type { CredentialInfo, CredentialsRemote, RemoteEnvelope } from './types.
 export const STATE_URL = STATE_ROUTE.replace(/^\//, '');
 export const STORE_URL = STORE_ROUTE.replace(/^\//, '');
 export const RECONNECT_URL = RECONNECT_ROUTE.replace(/^\//, '');
+export const SESSION_OWNERS_URL = SESSION_OWNERS_ROUTE.replace(/^\//, '');
 
 export async function fetchState(refresh: boolean, signal?: AbortSignal): Promise<BridgeStateView> {
   const response = await fetch(`${STATE_URL}${refresh ? '?refresh=1' : ''}`, {
@@ -40,6 +42,22 @@ export async function reconnectBot(): Promise<ReconnectResponse> {
     return { ok: false, error };
   }
   return { ok: true };
+}
+
+/** Small authenticated read used by the sidebar; failures leave the last known markers in place. */
+export async function fetchSessionOwners(signal?: AbortSignal): Promise<SessionOwnersView> {
+  const response = await fetch(SESSION_OWNERS_URL, {
+    credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw new Error(`会话标记读取失败（HTTP ${response.status}）。`);
+  const body = await response.json() as Partial<SessionOwnersView>;
+  const owners: Record<string, string> = {};
+  if (body && typeof body.owners === 'object' && body.owners && !Array.isArray(body.owners)) {
+    for (const [sessionId, label] of Object.entries(body.owners)) {
+      if (typeof label === 'string' && label) owners[sessionId] = label;
+    }
+  }
+  return { owners };
 }
 
 /** Apply group/member edits immediately; the Host answers with the fresh table. */

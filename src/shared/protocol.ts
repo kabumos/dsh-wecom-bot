@@ -16,6 +16,8 @@ export const STATE_ROUTE = '/api/wecom-bot/state';
 export const STORE_ROUTE = '/api/wecom-bot/store';
 /** Authenticated Connection Fetch route that rebuilds the WeCom connection on demand. */
 export const RECONNECT_ROUTE = '/api/wecom-bot/reconnect';
+/** Authenticated local route with display-only notes for DSH's Session list. */
+export const SESSION_OWNERS_ROUTE = '/api/wecom-bot/session-owners';
 /** Directory below the DSH home that holds this plugin's own data. */
 export const PLUGIN_HOME_DIRECTORY = 'wecom-bot';
 /** The plugin's own Workspace directory, below {@link PLUGIN_HOME_DIRECTORY}. */
@@ -540,4 +542,9 @@ export interface BridgeStateView {
 export interface ReconnectResponse {
   readonly ok: boolean;
   readonly error?: string;
+}
+
+/** Operator notes shown only in the local DSH Session list; never sent to WeCom. */
+export interface SessionOwnersView {
+  readonly owners: Readonly<Record<string, string>>;
 }

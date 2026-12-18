@@ -1,5 +1,5 @@
 import {
-  RECONNECT_ROUTE, STORE_ROUTE, STATE_ROUTE, type ReconnectResponse, type StoreOp, type StoreResponse,
+  RECONNECT_ROUTE, SESSION_OWNERS_ROUTE, STORE_ROUTE, STATE_ROUTE, type ReconnectResponse, type StoreOp, type StoreResponse,
 } from '../shared/protocol.js';
 import type { FetchRoute } from './dsh.js';
 import type { Runtime } from './runtime.js';
@@ -57,6 +57,28 @@ export function reconnectRoute(runtime: Pick<Runtime, 'reconnect'>): FetchRoute 
         return json(result, result.ok ? 200 : 422);
       } catch {
         return json({ ok: false, error: '重新连接失败，请稍后重试。' } satisfies ReconnectResponse, 500);
+      }
+    },
+  };
+}
+
+/**
+ * `GET /api/wecom-bot/session-owners` — operator notes for DSH's Session list.
+ *
+ * Same authenticated Connection Fetch channel as the settings routes. The
+ * mapping is display-only: it never enters a Session title, prompt, journal
+ * record or WeCom message.
+ */
+export function sessionOwnersRoute(runtime: Pick<Runtime, 'sessionOwners'>): FetchRoute {
+  return {
+    path: SESSION_OWNERS_ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    async fetch() {
+      try {
+        return json(await runtime.sessionOwners());
+      } catch {
+        return json({ error: 'session owners unavailable' }, 500);
       }
     },
   };

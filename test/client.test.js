@@ -126,6 +126,7 @@ const withSettings = patch => ({ ...STATE, settings: { ...STATE.settings, ...pat
 function mount({
   stored = {}, secretConfigured = true, state = STATE, postError, postGate, navigation = true,
   reconnectResult = { ok: true }, reconnectGate,
+  sessionOwners = { owners: {} },
 } = {}) {
   let current = state;
   let entry;
@@ -133,6 +134,8 @@ function mount({
   const openedSessions = [];
   const intervals = [];
   const style = [];
+  const registrations = new Map();
+  const injectedSlots = [];
   const sandbox = {
     window: { __ModuleLoader__: { load(value) { entry = value; } } },
     document: {
@@ -142,6 +145,9 @@ function mount({
     },
     async fetch(url, options) {
       fetches.push({ url, options });
+      if (typeof url === 'string' && url.includes('session-owners')) {
+        return { ok: true, status: 200, json: async () => sessionOwners };
+      }
       let body = current;
       if (options?.method === 'POST') {
         if (typeof url === 'string' && url.includes('wecom-bot/reconnect')) {
@@ -210,8 +216,13 @@ function mount({
   plugin.apply({
     get: name => ({
       slots: {
-        inject(key, fn) { assert.equal(key, 'plugins.bundle.config'); return fn(); },
-        register(options, component) { registration = { options, component }; return () => {}; },
+        inject(key, fn) { injectedSlots.push(key); return fn(); },
+        register(options, component) {
+          const entry = { options, component };
+          registrations.set(`${options.name}:${options.id ?? options.key ?? ''}`, entry);
+          if (options.name === 'plugins.bundle.config') registration = entry;
+          return () => {};
+        },
       },
       configForms: {
         get(ns) { assert.equal(ns, 'wecom-bot'); return scope; },
@@ -223,7 +234,8 @@ function mount({
     effect(fn) { effects.push(fn()); },
   });
   return {
-    entry, plugin, registration, mutations, credentialWrites, fetches, style, intervals, openedSessions,
+    entry, plugin, registration, registrations, injectedSlots, mutations, credentialWrites, fetches, style, intervals,
+    openedSessions,
     /** Replace what the next read answers with (a Host write landing between two polls). */
     setState(next) { current = next; },
   };
@@ -293,6 +305,45 @@ test('a failed 重新连接 shows the Host error beside the status', async () =>
   const renderer = await render(harness);
   await act(async () => { buttonByLabel(renderer.root, '重新连接').props.onClick(); await new Promise(resolve => setImmediate(resolve)); });
   assert.ok(text(renderer.toJSON()).includes('读取 DSH 凭据失败'));
+});
+
+test('the DSH Session list shows the local operator note as a marker, not in the title', async () => {
+  const harness = mount({ sessionOwners: { owners: { 'session-aaaa': '小胖', 'session-bbbb': '群聊备注' } } });
+  assert.deepEqual([...new Set(harness.injectedSlots)], ['plugins.bundle.config', 'sidebar.workspaces']);
+  const row = harness.registrations.get('sidebar.session.row.trailing:wecom-bot.owner');
+  assert.ok(row, 'the trailing row slot is registered');
+  assert.equal(row.options.order, 50);
+  assert.equal(typeof row.options.inject, 'function');
+  const injected = row.options.inject();
+
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(React.createElement(row.component, { sessionId: 'session-aaaa', ...injected }));
+  });
+  for (let i = 0; i < 3; i++) await flush();
+  assert.equal(renderer.toJSON().type, 'span');
+  assert.match(text(renderer.toJSON()), /小胖/);
+  assert.equal(renderer.toJSON().props['aria-label'], '会话标记：小胖');
+  assert.equal(renderer.toJSON().props.title, '标记：小胖');
+
+  let blank;
+  await act(async () => {
+    blank = TestRenderer.create(React.createElement(row.component, { sessionId: 'session-without-note', ...injected }));
+  });
+  assert.equal(blank.toJSON(), null, 'a Session without a note gets no decoration');
+
+  const hover = harness.registrations.get('sidebar.session.row.hover:wecom-bot.owner');
+  assert.ok(hover, 'the hover slot is registered too');
+  let hoverRenderer;
+  await act(async () => {
+    hoverRenderer = TestRenderer.create(React.createElement(hover.component, { sessionId: 'session-aaaa', ...hover.options.inject() }));
+  });
+  for (let i = 0; i < 2; i++) await flush();
+  assert.equal(text(hoverRenderer.toJSON()), '用户：小胖');
+
+  renderer.unmount();
+  blank.unmount();
+  hoverRenderer.unmount();
 });
 
 test('the page shows five sections and keeps every group collapsed until it is clicked', async () => {
@@ -677,7 +728,7 @@ test('choosing a group explicitly assigns an administrator without changing the 
 
   // The Host's refreshed snapshot is the authority for the displayed group.
   harness.setState({ ...state, admins: [{ ...state.admins[0], groupName: '朋友' }] });
-  await act(async () => { harness.intervals[0](); });
+  for (const interval of harness.intervals) await act(async () => { interval(); });
   await flush();
   const row = root.find(node => node.type === 'li' && node.props.className === 'wcb-admin-row' && text(node).includes('董宇'));
   assert.ok(row, 'administrator powers remain independent: still listed among administrators');
