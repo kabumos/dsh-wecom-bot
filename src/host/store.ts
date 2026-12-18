@@ -2,10 +2,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME, DEFAULT_LOG_RETENTION_DAYS, DEFAULT_PERMISSION_MODE,
-  DEFAULT_APPROVAL_TIMEOUT_MS, DEFAULT_ANSWER_TIMEOUT_MS, isPermissionMode,
+  DEFAULT_APPROVAL_TIMEOUT_MS, DEFAULT_ANSWER_TIMEOUT_MS, isNotifyMode, isPermissionMode,
   MAX_BINDINGS, MAX_GROUPS, MAX_LABEL_CHARS, MAX_LOG_RETENTION_DAYS, MAX_ANSWER_TIMEOUT_MS,
   MIN_APPROVAL_TIMEOUT_MS, MAX_APPROVAL_TIMEOUT_MS, MIN_LOG_RETENTION_DAYS, MIN_ANSWER_TIMEOUT_MS, STORE_FILE, STORE_VERSION,
-  type BindingKind, type BindingRecord, type GroupRecord, type GroupSessionMemory, type ModelSelection, type PermissionMode,
+  type BindingKind, type BindingRecord, type GroupRecord, type GroupSessionMemory, type ModelSelection, type NotifyMode, type PermissionMode,
   type StoreSettings, type StoreSettingsPatch,
 } from '../shared/protocol.js';
 import { uniqueIds } from './config.js';
@@ -99,6 +99,10 @@ export interface PluginStore {
   label(key: string): string;
   /** Set (or clear) one principal's note; survives membership changes. */
   setLabel(key: string, label: string): Promise<string>;
+  /** One person's automatic-notice preference in WeCom; `all` when not set. */
+  notifyMode(user: string): NotifyMode;
+  /** Set (or reset to the default `all`) one person's notice preference. */
+  setNotifyMode(user: string, mode: NotifyMode): Promise<void>;
   /** The Workspace one administrator's commands default to; empty means all. */
   adminWorkspace(user: string): string;
   /** Point one administrator's commands at one Workspace ('' clears it). */
@@ -128,6 +132,8 @@ interface StoredFile {
   readonly groups?: unknown;
   readonly bindings?: unknown;
   readonly labels?: unknown;
+  /** Per-person notice preferences, keyed by userid; `all` is never written. */
+  readonly notifyModes?: unknown;
   /** Per-administrator preferences, keyed by userid; see {@link AdminDefaults}. */
   readonly adminDefaults?: unknown;
 }
@@ -318,6 +324,8 @@ export function createStore(options: PluginStoreOptions): PluginStore {
   const bindings = new Map<string, BindingRecord>();
   /** Notes by principal key (`user:<id>` / `group:<id>`), members or not. */
   const labels = new Map<string, string>();
+  /** Per-person notice preferences, keyed by userid. Absent means `all`. */
+  const notifyModes = new Map<string, NotifyMode>();
   /** Per-administrator default Workspace, keyed by userid. */
   const adminWorkspaces = new Map<string, string>();
   let settings: StoreSettings = defaultStoreSettings();
@@ -392,6 +400,12 @@ export function createStore(options: PluginStoreOptions): PluginStore {
       if (!note || !parseBindingKey(key)) continue;
       labels.set(key, note);
     }
+    const storedModes = parsed.notifyModes && typeof parsed.notifyModes === 'object' && !Array.isArray(parsed.notifyModes)
+      ? parsed.notifyModes as Record<string, unknown> : {};
+    for (const [user, value] of Object.entries(storedModes)) {
+      if (!validBindingId(user) || !isNotifyMode(value) || value === 'all') continue;
+      notifyModes.set(user, value);
+    }
     for (const [user, value] of Object.entries((parsed.adminDefaults ?? {}) as Record<string, unknown>)) {
       const path = adminDefaultsWorkspace(value);
       if (path && validBindingId(user)) adminWorkspaces.set(user, path);
@@ -422,6 +436,7 @@ export function createStore(options: PluginStoreOptions): PluginStore {
       groups: [...groups.values()],
       bindings: [...bindings.values()],
       labels: Object.fromEntries(labels),
+      ...(notifyModes.size ? { notifyModes: Object.fromEntries(notifyModes) } : {}),
       adminDefaults: Object.fromEntries(
         [...adminWorkspaces].map(([user, workspace]): [string, AdminDefaults] => [user, { workspace }]),
       ),
@@ -612,6 +627,13 @@ export function createStore(options: PluginStoreOptions): PluginStore {
     async setLabel(key, value) {
       await loadOnce();
       return await writeLabel(key, value);
+    },
+    notifyMode: user => notifyModes.get(user) ?? 'all',
+    async setNotifyMode(user, mode) {
+      await loadOnce();
+      if (mode === 'all') notifyModes.delete(user);
+      else notifyModes.set(user, mode);
+      await persist();
     },
     async forgetSession(key, groupId) {
       await loadOnce();

@@ -21,6 +21,7 @@ import { createModelService, type ModelService } from './models.js';
 import { createObservationStore, type ObservationStore } from './observation.js';
 import { createPermissionService, type PermissionService } from './permissions.js';
 import { createPresetService, type PresetService } from './presets.js';
+import { findAssistantReply } from './replies.js';
 import { createRoundTracker, type RoundTracker } from './rounds.js';
 import { createRouter, type Router } from './routing.js';
 import { createSessionOperations, type SessionOperations } from './session-ops.js';
@@ -31,6 +32,7 @@ import { summarizeTurn, type TurnSummary } from './turns.js';
 import { createWorkspaceService, pluginWorkspacePath } from './workspaces.js';
 import {
   STORE_VERSION, type BridgeStateView, type ModelCatalogView, type PresetCatalogView, type StoreOp, type RoutingView,
+  type ShareRecipient, type ShareReplyResponse,
 } from '../shared/protocol.js';
 
 /**
@@ -64,6 +66,8 @@ export interface Runtime {
   state(options?: { readonly refresh?: boolean }): Promise<BridgeStateView>;
   /** The groups/members table for the settings page. */
   routingView(options?: { readonly refresh?: boolean }): Promise<RoutingView>;
+  /** Re-send one finalized assistant reply to its bound chat, or the recipient the page chose. */
+  shareReply(sessionId: string, messageId: string, recipient?: ShareRecipient): Promise<ShareReplyResponse>;
   /** Apply settings-page group and member edits. */
   applyOps(ops: readonly StoreOp[]): Promise<StoreOpResult>;
   /** Values the journal must scrub (the resolved Bot Secret). */
@@ -353,6 +357,37 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     });
   }
 
+  async function shareReply(sessionId: string, messageId: string, recipient?: ShareRecipient): Promise<ShareReplyResponse> {
+    await store.load();
+    if (disposed) return { ok: false, error: '插件正在停止，请稍后重试。' };
+    const live = bridge;
+    if (!live || status.connection().phase !== 'online') {
+      return { ok: false, error: '企业微信机器人尚未连接，无法发送，请稍后重试。' };
+    }
+    let text: string | undefined;
+    try {
+      text = await findAssistantReply(ctx, sessionId, messageId);
+    } catch (error) {
+      journal.write({ event: 'wecom.share.error', level: 'warn', sessionId, messageId, error });
+      return { ok: false, error: '读取这条回复失败，请稍后重试。' };
+    }
+    if (text === undefined) return { ok: false, error: '找不到这条回复，请刷新页面后重试。' };
+    if (!text) return { ok: false, error: '这条回复没有可发送的文字内容。' };
+    let result: ShareReplyResponse;
+    try {
+      result = await live.shareReply(sessionId, text, recipient);
+    } catch (error) {
+      journal.write({ event: 'wecom.share.error', level: 'warn', sessionId, messageId, error });
+      return { ok: false, error: '发送失败，请稍后重试。' };
+    }
+    journal.write({
+      event: 'wecom.share', level: result.ok ? 'info' : 'warn', sessionId, messageId,
+      ...(recipient ? { recipient } : {}), ...(result.sentTo ? { sentTo: result.sentTo } : {}),
+      chats: result.ok ? 1 : 0, ...(result.error ? { reason: result.error } : {}),
+    });
+    return result;
+  }
+
   return {
     observations, rounds, status, catalogs, store,
     current: () => bridge,
@@ -389,6 +424,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       await cards.flush();
     },
     routingView,
+    shareReply,
     async applyOps(ops) {
       await store.load();
       const before = new Map(store.bindings().map(binding => [`${binding.kind}:${binding.id}`, binding]));
@@ -511,6 +547,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
             id,
             label: note,
             displayName: note || id,
+            notifyMode: store.notifyMode(id),
             ...(group ? { groupName: group.name } : {}),
           });
         }),

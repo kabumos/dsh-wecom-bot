@@ -18,6 +18,7 @@ import type { Router } from '../routing.js';
 import type { SessionOperations } from '../session-ops.js';
 import type { SessionTitler } from '../session-title.js';
 import type { WorkspaceService } from '../workspaces.js';
+import { NOTIFY_MODES, type ShareCandidate, type ShareRecipient, type ShareReplyResponse } from '../../shared/protocol.js';
 import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, switchSessionForAdmin, type CommandServices, type TargetInfo } from './commands.js';
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
@@ -34,7 +35,8 @@ import { createInteractionRegistry, type ArmedAnswer } from './interactions.js';
 import {
   adminSelectionHintText, adminSettledCards, adminUnassignedText, approvalNotice, approvalWaitingNotice, code, inline, interactionIgnoredText,
   interactionSubmittedText, newSessionText, promptFailedNotice, questionNotice, reviewNotice, routingChangedText,
-  sessionErrorNotice, sessionLabel, sessionSwitchedText, title, turnCompleteNotice, typeAnswerPrompt, unauthorizedText,
+  sessionErrorNotice, sessionLabel, sessionSwitchedText, sharedReplyNotice, title, turnCompleteNotice, typeAnswerPrompt, unauthorizedText,
+  notifySettledCards,
 } from './notices.js';
 import { ackSummary, createOutbox, type NoticeKind } from './outbox.js';
 import { createAccessPolicy } from './policy.js';
@@ -92,6 +94,12 @@ export interface Bridge {
   onQuestion(request: QuestionRequest, next: () => Promise<QuestionAnswer>, delivery?: InteractionDelivery): Promise<QuestionAnswer>;
   onApproval(request: ApprovalRequest, next: () => Promise<ApprovalOutcome>, delivery?: InteractionDelivery): Promise<ApprovalOutcome>;
   onSessionError(sessionId: string): Promise<readonly string[]>;
+  /**
+   * Re-send one finalized assistant reply to the chats that receive this
+   * Session's notices (its bindings and scoped administrators), so it can be
+   * read or forwarded in WeCom. Only the reply's visible text is sent.
+   */
+  shareReply(sessionId: string, text: string, recipient?: ShareRecipient): Promise<ShareReplyResponse>;
   readonly directory: SessionDirectory;
   readonly observations: ObservationStore;
   readonly rounds: RoundTracker;
@@ -127,6 +135,24 @@ export function createBridge(deps: BridgeDeps): Bridge {
   let settings = deps.settings;
   /** Muted administrators still get their own bound/selected Sessions. */
   const broadcastOff = (admin: string) => (settings.adminBroadcastMuted ?? []).includes(admin);
+  /** Notices that need a person to answer or decide, kept by the `interactive` mode. */
+  const INTERACTIVE_NOTICE_KINDS: ReadonlySet<NoticeKind> = new Set([
+    'question', 'review', 'approval', 'approval-request', 'approval-waiting',
+  ]);
+  /**
+   * Whether one chat may receive this kind of notice under that person's own
+   * preference (`router.store.notifyMode`). Group chats have no personal
+   * preference and keep `all`; system notices and manual shares never pass
+   * through here. Evaluated at enqueue and again at send.
+   */
+  function canNotify(chat: string, kind: NoticeKind): boolean {
+    if (kind === 'reply-share') return true;
+    switch (router.store.notifyMode(chat)) {
+      case 'all': return true;
+      case 'interactive': return INTERACTIVE_NOTICE_KINDS.has(kind);
+      case 'none': return false;
+    }
+  }
   const policyFor = () => createAccessPolicy(settings, {
     memberOf: message => router.store.get(bindingKeyFor(message))?.groupId,
   });
@@ -140,6 +166,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
   const cards = deps.cards ?? createCardMemory();
   const outbox = createOutbox({ client, journal, log, status, allow: async notice => {
     if (!notice.sessionId) return (notice.kind !== 'admin' && notice.kind !== 'admin-card') || policy.isAdmin(notice.chat);
+    if (notice.kind === 'reply-share') {
+      // A manual share is addressed to one chosen chat (validated when sent);
+      // it is never silenced by preferences or broadcasts, only by losing the
+      // authorization that let the recipient receive it.
+      return router.store.bindings().some(binding => binding.id === notice.chat) || policy.isAdmin(notice.chat);
+    }
+    if (!canNotify(notice.chat, notice.kind)) return false;
     const admin = policy.isAdmin(notice.chat);
     if (notice.interactionNonce && !interactions.isPending(notice.interactionNonce)) return false;
     // Approval recipients are scoped administrators only, never a bound member.
@@ -225,11 +258,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
         if (!broadcastOff(admin) || selection.get(admin, admin) === sessionId) chats.add(admin);
       }
     }
-    const unique = [...chats];
+    const unique = [...chats].filter(chat => canNotify(chat, reason));
     if (!unique.length) {
       journal.write({
         event: 'wecom.notify.skipped', level: 'warn', sessionId, reason,
-        detail: 'no binding points at this Session and no administrator scope covers its Workspace',
+        detail: 'no eligible recipient: no binding, no administrator scope, or personal notice preferences exclude everyone',
       });
     }
     return unique;
@@ -241,14 +274,19 @@ export function createBridge(deps: BridgeDeps): Bridge {
     readonly interactionNonce?: string;
     readonly card?: TemplateCard;
     readonly memo?: CardMemo;
+    readonly noFooter?: boolean;
   }
 
   function notify(chats: readonly string[], text: string, kind: NoticeKind, options: NotifyOptions = {}): void {
-    const { sessionId, sessionTitle, interactionNonce, card, memo } = options;
-    if (card && memo) chats.forEach((_, index) => cards.remember(index ? `${card.task_id}_${index}` : card.task_id!, memo));
-    chats.forEach((chat, index) => outbox.enqueue({
+    const { sessionId, sessionTitle, interactionNonce, card, memo, noFooter } = options;
+    // Personal notice preferences govern automatic notices about Sessions.
+    // A notice with no Session is a system or command notice and is not filtered.
+    const targets = sessionId ? chats.filter(chat => canNotify(chat, kind)) : chats;
+    if (card && memo) targets.forEach((_, index) => cards.remember(index ? `${card.task_id}_${index}` : card.task_id!, memo));
+    targets.forEach((chat, index) => outbox.enqueue({
       chat, text, kind, ...(sessionId ? { sessionId } : {}), ...(interactionNonce ? { interactionNonce } : {}),
       ...(sessionId && sessionTitle !== undefined ? { sessionTitle } : {}),
+      ...(noFooter ? { noFooter: true } : {}),
       // WeCom refuses a task_id it has seen (errcode 42014), so every chat the
       // same request is announced to needs its own; the first keeps the plain one.
       ...(card ? { card: index ? { ...card, task_id: `${card.task_id}_${index}` } : card } : {}),
@@ -327,6 +365,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     ops: deps.ops,
     workspaces: deps.workspaces,
     adminWorkspaces: router.store,
+    notifyPreferences: router.store,
     current: currentTarget,
     async archiveSession(message, sessionId) {
       // Archive first: if DSH refuses, the binding must not be cleared.
@@ -664,6 +703,81 @@ export function createBridge(deps: BridgeDeps): Bridge {
     return chats;
   }
 
+  /** One authorized chat of a share candidate list: the note is its display name. */
+  function shareCandidate(binding: { readonly kind: 'user' | 'group'; readonly id: string }): ShareCandidate {
+    const note = router.store.label(bindingKey(binding.kind, binding.id));
+    return {
+      kind: binding.kind, id: binding.id, label: note || binding.id,
+      admin: binding.kind === 'user' && policy.isAdmin(binding.id),
+    };
+  }
+
+  /**
+   * Every authorized member plus every administrator (not yet in a group),
+   * then every authorized group chat. The caller drops the group chats when
+   * there is only one person to send to.
+   */
+  function allShareCandidates(): ShareCandidate[] {
+    const seen = new Set<string>();
+    const people: ShareCandidate[] = [];
+    const groups: ShareCandidate[] = [];
+    for (const binding of router.store.bindings()) {
+      const key = bindingKey(binding.kind, binding.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      (binding.kind === 'group' ? groups : people).push(shareCandidate(binding));
+    }
+    for (const admin of settings.adminUserIds) {
+      const key = bindingKey('user', admin);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      people.push(shareCandidate({ kind: 'user', id: admin }));
+    }
+    return [...people, ...groups];
+  }
+
+  /**
+   * Send one reply to exactly one chat: the bound owner when there is one, or
+   * the recipient the page picked from the candidates. One recipient only, so
+   * long split messages cannot multiply per-minute WeCom sends.
+   */
+  async function shareReply(sessionId: string, text: string, recipient?: ShareRecipient): Promise<ShareReplyResponse> {
+    const rebuilding = { ok: false as const, error: '企业微信连接正在重建，请稍后重试。' };
+    if (closed) return rebuilding;
+    const info = await directory.describe(sessionId);
+    if (closed) return rebuilding;
+    const bound = router.store.forSession(sessionId).map(shareCandidate);
+    let pool: ShareCandidate[];
+    if (bound.length) {
+      pool = bound;
+    } else {
+      const authorized = allShareCandidates();
+      const people = authorized.filter(item => item.kind === 'user');
+      // A deployment with exactly one person (the usual single-local case)
+      // sends straight to that person: group chats only join the picker when
+      // there is more than one person to choose between.
+      pool = people.length === 1 ? people : authorized;
+    }
+    let chosen: ShareCandidate | undefined;
+    if (recipient) {
+      chosen = pool.find(item => item.kind === recipient.kind && item.id === recipient.id);
+      if (!chosen) return { ok: false, error: '这个收件人不能接收该会话的分享，请重新选择。' };
+    } else if (pool.length === 1) {
+      chosen = pool[0]!;
+    } else {
+      if (!pool.length) return { ok: false, error: '还没有已授权的成员或管理员，无法分享。' };
+      return { ok: false, needsRecipient: true, candidates: pool };
+    }
+    if (closed) return rebuilding;
+    // Quoting continues the Session only for an administrator in a single chat,
+    // so a plain recipient gets the reply without the pointer or the footer.
+    const quote = chosen.kind === 'user' && policy.isAdmin(chosen.id);
+    notify([chosen.id], sharedReplyNotice(sessionId, info.title, info.workspace, text, quote), 'reply-share', {
+      sessionId, sessionTitle: info.title, ...(quote ? {} : { noFooter: true }),
+    });
+    return { ok: true, sentTo: chosen.label };
+  }
+
   async function onQuestion(request: QuestionRequest, next: () => Promise<QuestionAnswer>, delivery?: InteractionDelivery): Promise<QuestionAnswer> {
     const sessionId = request.agent?.id;
     const ticket = generation;
@@ -723,6 +837,40 @@ export function createBridge(deps: BridgeDeps): Bridge {
    * a second tap, so the replacement must land inside the five seconds WeCom
    * allows — and the verdict is still spoken in text if that fails.
    */
+  async function onNotifyCardEvent(
+    frame: WsFrame,
+    event: ReturnType<typeof parseCardEvent>,
+    meta: Record<string, unknown>,
+  ): Promise<void> {
+    if (closed) return;
+    // A preference belongs to one person and is only set from their own single
+    // chat; a group chat id never equals a userid, so a card tapped there is
+    // refused without touching anyone's setting.
+    const entitled = event.chatId === event.userId
+      && policy.evaluate({ chat: event.chatId, user: event.userId, chatType: 'single' }).accepted;
+    if (!entitled) {
+      journal.write({ event: 'wecom.card.rejected', ...meta, reason: 'not-the-card-owner' });
+      return;
+    }
+    if (event.action === 'cancel') {
+      const mode = router.store.notifyMode(event.userId);
+      await settleCard(frame, event.chatId, meta, notifySettledCards('cancelled', mode, event.taskId));
+      return;
+    }
+    if (event.action !== 'option' || event.option === undefined) {
+      journal.write({ event: 'wecom.card.ignored', level: 'debug', ...meta, reason: 'unknown-button' });
+      return;
+    }
+    const mode = NOTIFY_MODES[event.option];
+    if (!mode) {
+      journal.write({ event: 'wecom.card.ignored', level: 'debug', ...meta, reason: 'unknown-option' });
+      return;
+    }
+    await router.store.setNotifyMode(event.userId, mode);
+    journal.write({ event: 'wecom.notify.set', ...meta, mode });
+    await settleCard(frame, event.chatId, meta, notifySettledCards('saved', mode, event.taskId));
+  }
+
   async function onCardEvent(frame: WsFrame): Promise<void> {
     const event = parseCardEvent(frame);
     const meta = { source: 'card', userId: event.userId, chatId: event.chatId, nonce: event.nonce, action: event.action ?? 'unknown' };
@@ -732,6 +880,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     if (event.kind === 'question') return onQuestionCardEvent(frame, event, meta);
     if (event.kind === 'admin') return onAdminCardEvent(frame, event, meta);
+    if (event.kind === 'notify') return onNotifyCardEvent(frame, event, meta);
     const state = interactions.findApproval(event.nonce);
     const admin = settings.adminUserIds.includes(event.userId);
     // A card is replaced for every recipient of that chat, so a tap by anybody
@@ -1072,7 +1221,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (stale(ticket) || request.signal?.aborted) return next();
     const boundChats = new Set(router.forSession(sessionId).map(binding => binding.id));
     const admins = permitted
-      ? settings.adminUserIds.filter(admin => !broadcastOff(admin) || boundChats.has(admin) || selection.get(admin, admin) === sessionId)
+      ? settings.adminUserIds.filter(admin => canNotify(admin, 'approval')
+        && (!broadcastOff(admin) || boundChats.has(admin) || selection.get(admin, admin) === sessionId))
       : [];
     if (!admins.length) {
       journal.write({ event: 'dsh.approval', sessionId, toolName: request.toolName, remote: false, chats: [] });
@@ -1187,7 +1337,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
   }
 
   return {
-    start, handleFrame, whenIdle, onTurnEnd, onQuestion, onApproval, onSessionError, directory, observations, rounds,
+    start, handleFrame, whenIdle, onTurnEnd, onQuestion, onApproval, onSessionError, shareReply, directory, observations, rounds,
     updateSettings(next) {
       const adminsChanged = JSON.stringify(settings.adminUserIds) !== JSON.stringify(next.adminUserIds);
       const scopeChanged = JSON.stringify(settings.adminWorkspaces) !== JSON.stringify(next.adminWorkspaces);

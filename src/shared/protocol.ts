@@ -14,6 +14,8 @@ export const DEFAULT_SECRET_REF = 'WECOM_BOT_SECRET';
 export const STATE_ROUTE = '/api/wecom-bot/state';
 /** Authenticated Connection Fetch route that applies settings/group/member edits. */
 export const STORE_ROUTE = '/api/wecom-bot/store';
+/** Authenticated Connection Fetch route that re-sends one assistant reply to WeCom. */
+export const SHARE_ROUTE = '/api/wecom-bot/share';
 /** Directory below the DSH home that holds this plugin's own data. */
 export const PLUGIN_HOME_DIRECTORY = 'wecom-bot';
 /** The plugin's own Workspace directory, below {@link PLUGIN_HOME_DIRECTORY}. */
@@ -207,6 +209,18 @@ export interface StoreSettings {
   readonly logRetentionDays: number;
 }
 
+/**
+ * How many automatic notices a person receives in WeCom: everything, only the
+ * notices that need an answer or decision, or none. Stored per userid; `all`
+ * is the default and is never written to disk.
+ */
+export const NOTIFY_MODES = ['all', 'interactive', 'none'] as const;
+export type NotifyMode = typeof NOTIFY_MODES[number];
+
+export function isNotifyMode(value: unknown): value is NotifyMode {
+  return typeof value === 'string' && (NOTIFY_MODES as readonly string[]).includes(value);
+}
+
 /** One settings edit; omitted fields keep their stored value. */
 export type StoreSettingsPatch = Partial<StoreSettings>;
 
@@ -278,6 +292,8 @@ export interface GroupMemberView {
   readonly displayName: string;
   /** The sender is in the plugin's administrator list. */
   readonly admin: boolean;
+  /** This person's automatic-notice preference in WeCom (individual users only). */
+  readonly notifyMode?: NotifyMode;
   /** Configured Session id; empty means "create on the next message". */
   readonly sessionId: string;
   readonly sessionTitle: string | null;
@@ -424,6 +440,8 @@ export interface AdminView {
   readonly label: string;
   /** The note when set, the WeCom id otherwise. */
   readonly displayName: string;
+  /** This person's automatic-notice preference in WeCom. */
+  readonly notifyMode: NotifyMode;
   /** The group this administrator is also a member of, when they are one. */
   readonly groupName?: string;
 }
@@ -477,6 +495,8 @@ export type StoreOp =
     readonly sessionId: string;
     readonly permission: PermissionMode;
   }
+  /** Set one authorized person's automatic-notice preference. */
+  | { readonly op: 'notify.set'; readonly userId: string; readonly mode: NotifyMode }
   | { readonly op: 'member.remove'; readonly key: string }
   /**
    * Archive the member's bound Session and clear the binding, so the next
@@ -532,4 +552,34 @@ export interface BridgeStateView {
   /** Non-fatal setup problems worth showing on the page. */
   readonly notices: readonly string[];
   readonly journal: JournalInfo;
+}
+
+/** Body of a `POST /api/wecom-bot/share`: one finalized assistant message to send again. */
+export interface ShareReplyRequest {
+  readonly sessionId: string;
+  readonly messageId: string;
+  /** The one recipient the page chose from {@link ShareReplyResponse.candidates}. */
+  readonly recipient?: ShareRecipient;
+}
+
+export interface ShareRecipient {
+  readonly kind: 'user' | 'group';
+  readonly id: string;
+}
+
+/** One chat the DSH page may offer for a share: a user (marked when an administrator) or a bound group. */
+export interface ShareCandidate extends ShareRecipient {
+  readonly label: string;
+  readonly admin: boolean;
+}
+
+export interface ShareReplyResponse {
+  readonly ok: boolean;
+  readonly error?: string;
+  /** Display name of the one chat the reply was queued for. */
+  readonly sentTo?: string;
+  /** The page must pick one of {@link candidates} and ask again with `recipient`. */
+  readonly needsRecipient?: true;
+  /** Chats allowed for this Session: its bound owners, or every authorized user and administrator. */
+  readonly candidates?: readonly ShareCandidate[];
 }

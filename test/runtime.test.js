@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, Config, inject } from '../dist/host/index.js';
 import { createRuntime } from '../dist/host/runtime.js';
-import { storeRoute } from '../dist/host/routes.js';
+import { shareRoute, storeRoute } from '../dist/host/routes.js';
 import { fakeClient, fakeHost, finishedSession, frame, memoryJournal, settle, until, writeStore } from './helpers.js';
 
 // Every runtime in this file must own a throwaway DSH home: the store writes
@@ -144,7 +144,7 @@ test('runtime connects with the resolved Secret, never logs it, and serves the f
   assert.equal(member.sessionId, ctx.prompts[0].sessionId);
   assert.equal(member.sessionModel.provider, 'deepseek-account');
   assert.deepEqual(state.models.choices.map(choice => choice.model), ['deepseek-chat', 'deepseek-reasoner']);
-  assert.deepEqual(state.admins, [{ id: 'root', label: '', displayName: 'root' }]);
+  assert.deepEqual(state.admins, [{ id: 'root', label: '', displayName: 'root', notifyMode: 'all' }]);
   assert.deepEqual(state.workspaces.map(workspace => workspace.title).sort(), ['Alpha', '企业微信'].sort());
   assert.deepEqual(state.notices, [], 'an unscoped administrator is the documented default, not a problem');
   await runtime.stop();
@@ -297,6 +297,198 @@ test('a finished turn reaches the conversation bound to the Session and lands in
   assert.deepEqual(client.sends.map(send => send.chat), ['alice']);
   await runtime.stop();}));
 
+function replyEvents(messageId, content) {
+  return [
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'assistant/message', seq: 2, time: 1001, data: { turn: 1, step: 1, message: { id: 'older', role: 'assistant', content: [{ type: 'text', text: '更早的回复' }] } } },
+    { type: 'assistant/message', seq: 3, time: 1002, data: { turn: 1, step: 1, message: { id: messageId, role: 'assistant', content } } },
+    { type: 'turn/end', seq: 4, time: 1003, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+}
+
+const shareRequest = (sessionId, messageId) => new Request('http://localhost/api/wecom-bot/share', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId, messageId }),
+});
+const shareToRequest = (sessionId, messageId, recipient) => new Request('http://localhost/api/wecom-bot/share', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId, messageId, recipient }),
+});
+
+test('the page share action re-sends one assistant reply to the Session chat', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const client = fakeClient();
+  const journal = memoryJournal();
+  const runtime = createRuntime({ ctx, journal, log: silent, config: Config({ botId: 'bot' }), createClient: () => client });
+  await runtime.start();
+  await runtime.store.create('user', 'alice', { groupId: 'default' });
+  await runtime.store.update('user:alice', { sessionId: 's1' });
+  ctx.liveSessions.set('s1', {
+    id: 's1',
+    snapshotEvents: () => replyEvents('m-1', [
+      { type: 'reasoning', text: '内部推理' },
+      { type: 'text', text: '第一段。' },
+      { type: 'text', text: '第二段。' },
+    ]),
+  });
+  client.emit('authenticated');
+  const response = await shareRoute(runtime).fetch(shareRequest('s1', 'm-1'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, sentTo: 'alice' });
+  await until(() => client.sends.length > 0);
+  assert.equal(client.sends.length, 1);
+  assert.equal(client.sends[0].chat, 'alice');
+  assert.equal(client.sends[0].body.msgtype, 'markdown');
+  const content = client.sends[0].body.markdown.content;
+  assert.ok(content.includes('DSH 回复分享'));
+  assert.ok(content.includes('Alpha 任务'));
+  assert.ok(content.includes('第一段。第二段。'), 'only the named message text is sent');
+  assert.equal(content.includes('更早的回复'), false, 'other messages stay out');
+  assert.equal(content.includes('内部推理'), false, 'reasoning never leaves the Session');
+  assert.equal(content.includes('定位码'), false, 'a bound member gets no quote pointer');
+  assert.equal(journal.find('wecom.share').length, 1);
+  await runtime.stop();
+}));
+
+test('a cold Session reply is read from persistence for sharing and its handle is closed', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const baseGet = ctx.get.bind(ctx);
+  const opened = [];
+  const persistence = {
+    async open(id, access) {
+      opened.push({ id, access });
+      const handle = {
+        closed: false,
+        async read(offset = 0, length = 256) {
+          return { events: replyEvents('m-1', [{ type: 'text', text: '冷会话答复' }]).slice(offset, offset + length) };
+        },
+        async close() { handle.closed = true; },
+      };
+      opened.at(-1).handle = handle;
+      return handle;
+    },
+  };
+  ctx.get = name => (name === 'sessionPersistence' ? persistence : baseGet(name));
+  const client = fakeClient();
+  const runtime = createRuntime({ ctx, journal: memoryJournal(), log: silent, config: Config({ botId: 'bot' }), createClient: () => client });
+  await runtime.start();
+  await runtime.store.create('user', 'alice', { groupId: 'default' });
+  await runtime.store.update('user:alice', { sessionId: 's1' });
+  client.emit('authenticated');
+  const response = await shareRoute(runtime).fetch(shareRequest('s1', 'm-1'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, sentTo: 'alice' });
+  await until(() => client.sends.length > 0);
+  assert.ok(client.sends[0].body.markdown.content.includes('冷会话答复'));
+  assert.deepEqual(opened.map(item => [item.id, item.access]), [['s1', 'read']]);
+  assert.equal(opened[0].handle.closed, true);
+  await runtime.stop();
+}));
+
+test('a Session with no owner asks the page to choose one authorized recipient', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const client = fakeClient();
+  const runtime = createRuntime({ ctx, journal: memoryJournal(), log: silent, config: Config({ botId: 'bot' }), createClient: () => client });
+  await runtime.start();
+  await runtime.applyOps([{ op: 'settings.set', patch: { adminUserIds: ['root'] } }]);
+  await runtime.store.create('user', 'alice', { groupId: 'default', label: '爱丽丝' });
+  await runtime.store.create('user', 'bob', { groupId: 'default', label: '鲍勃' });
+  await runtime.store.create('group', 'group-1', { groupId: 'default' });
+  ctx.liveSessions.set('s1', {
+    id: 's1',
+    snapshotEvents: () => replyEvents('m-1', [{ type: 'text', text: '要分享的回复' }]),
+  });
+  client.emit('authenticated');
+  await settle();
+  client.sends.length = 0; // the administrator promotion notice sent on connect
+  const route = shareRoute(runtime);
+
+  let response = await route.fetch(shareRequest('s1', 'm-1'));
+  assert.equal(response.status, 200);
+  let body = await response.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.needsRecipient, true);
+  assert.deepEqual(body.candidates.map(candidate => [candidate.kind, candidate.id, candidate.label, candidate.admin]), [
+    ['user', 'alice', '爱丽丝', false],
+    ['user', 'bob', '鲍勃', false],
+    ['user', 'root', 'root', true],
+    ['group', 'group-1', 'group-1', false],
+  ]);
+  await settle();
+  assert.equal(client.sends.length, 0, 'nothing is sent until the page picks a recipient');
+
+  response = await route.fetch(shareToRequest('s1', 'm-1', { kind: 'user', id: 'bob' }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, sentTo: '鲍勃' });
+  await until(() => client.sends.length > 0);
+  assert.equal(client.sends.length, 1);
+  assert.equal(client.sends[0].chat, 'bob');
+  assert.equal(client.sends[0].body.markdown.content.includes('定位码'), false, 'a member gets no quote pointer');
+
+  response = await route.fetch(shareToRequest('s1', 'm-1', { kind: 'user', id: 'root' }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, sentTo: 'root' });
+  await until(() => client.sends.length > 1);
+  assert.equal(client.sends[1].chat, 'root');
+  assert.ok(client.sends[1].body.markdown.content.includes('定位码'), 'an administrator keeps the pointer');
+
+  response = await route.fetch(shareToRequest('s1', 'm-1', { kind: 'user', id: 'mallory' }));
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /不能接收/);
+
+  response = await route.fetch(shareToRequest('s1', 'm-1', { kind: 'user', id: '' }));
+  assert.equal(response.status, 400);
+  await settle();
+  assert.equal(client.sends.length, 2, 'a refused recipient never sends');
+  await runtime.stop();
+}));
+
+test('share refusals explain why and never send anything', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const client = fakeClient();
+  const runtime = createRuntime({ ctx, journal: memoryJournal(), log: silent, config: Config({ botId: 'bot' }), createClient: () => client });
+  await runtime.start();
+  ctx.liveSessions.set('s1', {
+    id: 's1',
+    snapshotEvents: () => [
+      ...replyEvents('m-1', [{ type: 'text', text: '可以分享' }]),
+      { type: 'assistant/message', seq: 5, time: 1004, data: { turn: 1, step: 2, message: { id: 'm-empty', role: 'assistant', content: [{ type: 'reasoning', text: '只有思考' }] } } },
+    ],
+  });
+  const route = shareRoute(runtime);
+  const share = async (sessionId, messageId) => route.fetch(shareRequest(sessionId, messageId));
+
+  let response = await share('s1', 'm-1');
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /尚未连接/);
+
+  client.emit('authenticated');
+  response = await share('s1', 'm-1');
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /还没有已授权/);
+
+  await runtime.store.create('user', 'alice', { groupId: 'default' });
+  await runtime.store.update('user:alice', { sessionId: 's1' });
+  response = await share('s1', 'missing');
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /找不到这条回复/);
+
+  response = await share('s1', 'm-empty');
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /没有可发送的文字内容/);
+
+  response = await route.fetch(new Request('http://localhost/api/wecom-bot/share', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: 's1' }),
+  }));
+  assert.equal(response.status, 400);
+  response = await route.fetch(new Request('http://localhost/api/wecom-bot/share', { method: 'POST', body: 'not-json' }));
+  assert.equal(response.status, 400);
+
+  await settle();
+  assert.equal(client.sends.length, 0);
+  await runtime.stop();
+}));
+
 test('a refused sender shows up in the state view until the page authorizes it', () => withHome(async () => {
   const { ctx } = hostWithServices();
   const client = fakeClient();
@@ -328,6 +520,7 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     assert.equal(state.path, '/api/wecom-bot/state');
     assert.deepEqual(state.methods, ['GET']);
     assert.ok(routes.get('/api/wecom-bot/store'), 'both routes are registered');
+    assert.ok(routes.get('/api/wecom-bot/share'), 'the share action route is registered');
     const response = await state.fetch(new Request('http://localhost/api/wecom-bot/state?refresh=1'));
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const body = await response.json();
@@ -341,6 +534,7 @@ test('apply registers the authenticated routes and writes the journal under DSH_
     await dispose();
     assert.equal(routes.get('/api/wecom-bot/state'), undefined);
     assert.equal(routes.get('/api/wecom-bot/store'), undefined);
+    assert.equal(routes.get('/api/wecom-bot/share'), undefined);
     const lines = (await readFile(body.journal.file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => line.event).filter(event => event.startsWith('plugin.')), ['plugin.start', 'plugin.stop']);
   }

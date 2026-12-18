@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addGroup, addMember, archiveMember, deleteGroup, removeMember, setLabel, setMemberModel, setMemberPermission, setSettings, updateGroup, updateMember,
+  addGroup, addMember, archiveMember, deleteGroup, removeMember, setLabel, setMemberModel, setMemberPermission, setNotifyMode, setSettings, updateGroup, updateMember,
 } from '../src/client/model.ts';
 import { isStoreOp } from '../dist/host/routes.js';
 
@@ -30,6 +30,9 @@ const SAMPLE_OPS = [
   setMemberPermission('user:alice', 's1', 'workspace-write'),
   setLabel('user:alice', '爱丽丝'),
   setLabel('user:alice', ''),
+  setNotifyMode('alice', 'interactive'),
+  setNotifyMode('alice', 'none'),
+  setNotifyMode('alice', 'all'),
   setSettings({ adminUserIds: ['alice'] }),
   setSettings({ answerTimeoutMs: 1_200_000, remoteApprovals: true }),
   setSettings({ adminWorkspaces: ['/w/alpha'] }),
@@ -45,7 +48,7 @@ test('every op variant is represented, so a new one cannot slip through', () => 
   const covered = new Set(SAMPLE_OPS.map(op => op.op));
   assert.deepEqual([...covered].sort(), [
     'group.add', 'group.delete', 'group.update', 'label.set', 'member.add', 'member.archive',
-    'member.model', 'member.permission', 'member.remove', 'member.update', 'settings.set',
+    'member.model', 'member.permission', 'member.remove', 'member.update', 'notify.set', 'settings.set',
   ]);
 });
 

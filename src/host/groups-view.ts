@@ -1,5 +1,5 @@
 import {
-  DEFAULT_GROUP_ID, isPermissionMode, MAX_ANSWER_TIMEOUT_MS, MAX_APPROVAL_TIMEOUT_MS, MAX_GROUPS, MAX_LOG_RETENTION_DAYS,
+  DEFAULT_GROUP_ID, isNotifyMode, isPermissionMode, MAX_ANSWER_TIMEOUT_MS, MAX_APPROVAL_TIMEOUT_MS, MAX_GROUPS, MAX_LOG_RETENTION_DAYS,
   MIN_ANSWER_TIMEOUT_MS, MIN_APPROVAL_TIMEOUT_MS, MIN_LOG_RETENTION_DAYS, type BindingKind, type BindingRecord, type BindingSessionState, type ContextUsage,
   type GroupMemberView, type GroupRecord, type GroupView, type ModelSelection, type StoreOp,
   type RoutingView, type StoreSettingsPatch,
@@ -71,6 +71,7 @@ async function memberView(deps: RoutingViewDeps, binding: BindingRecord): Promis
     label: deps.store.label(key),
     displayName: deps.store.label(key) || binding.id,
     admin: binding.kind === 'user' && deps.isAdmin(binding.id),
+    ...(binding.kind === 'user' ? { notifyMode: deps.store.notifyMode(binding.id) } : {}),
     sessionId: binding.sessionId,
     sessionTitle,
     sessionState,
@@ -509,6 +510,20 @@ export async function applyStoreOps(deps: RoutingViewDeps, ops: readonly StoreOp
           if (deps.store.get(key) !== binding) { failure = '成员的绑定会话已变化，请刷新后重试。'; break; }
           await deps.provisioner.applyPermission(binding.sessionId, op.permission);
           deps.catalogs.invalidate?.();
+          changed++;
+          break;
+        }
+        case 'notify.set': {
+          if (typeof op.userId !== 'string' || !validBindingId(op.userId) || !isNotifyMode(op.mode)) {
+            failure = '无法识别的通知偏好。';
+            break;
+          }
+          try {
+            await deps.store.setNotifyMode(op.userId, op.mode);
+          } catch (error) {
+            failure = `无法保存通知偏好：${error instanceof Error ? error.message : String(error)}`;
+            break;
+          }
           changed++;
           break;
         }

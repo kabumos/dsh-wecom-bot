@@ -8,6 +8,7 @@
  *
  * Module map (src/client):
  *   index.tsx        registration on the `plugins.bundle.config` slot
+ *                    (+ the assistant-actions share button)
  *   components/      one file per section (连接, 待授权, 用户分组 + 成员表, 管理员,
  *                    高级设置), ui.tsx building blocks, icons.tsx DSH icons by name
  *   hooks.ts         Config form, credential and state-route bindings
@@ -15,8 +16,10 @@
  *   api.ts           state route and credential Remote helpers
  *   styles.ts        theme-token stylesheet
  */
-import { CONFIG_NAMESPACE, PACKAGE_NAME } from '../shared/protocol.ts';
+import { CONFIG_NAMESPACE, PACKAGE_NAME, type ShareRecipient } from '../shared/protocol.ts';
+import { shareReplyToWecom } from './api.ts';
 import { SettingsPage } from './components/SettingsPage.tsx';
+import { ShareToWecom, type ShareActionProps } from './components/ShareToWecom.tsx';
 import { insertStyles } from './styles.ts';
 import type { ClientContext, ClientRemote, ConfigForms, SessionNavigation, SlotProps, SlotRegistry } from './types.ts';
 
@@ -42,4 +45,14 @@ export function apply(ctx: ClientContext): void {
     { name: 'plugins.bundle.config', key: PACKAGE_NAME },
     ({ view }: SlotProps) => (view === 'page' ? <SettingsPage scope={forms.get(CONFIG_NAMESPACE)} remote={remote} onOpenSession={openSession} /> : null),
   ))), 'wecom-bot: plugin homepage');
+  // Assistant-message action: re-send one reply to the WeCom chats that
+  // already receive this Session's notices.
+  ctx.effect(() => slots.inject('conversation.chat.assistant-actions', () => slots.register<ShareActionProps>({
+    name: 'conversation.chat.assistant-actions',
+    id: 'wecom-bot.share',
+    order: 30,
+    inject: (sessionId: string) => ({
+      share: (messageId: string, recipient?: ShareRecipient) => shareReplyToWecom(sessionId, messageId, recipient),
+    }),
+  }, ShareToWecom)), 'wecom-bot: share reply to WeCom');
 }

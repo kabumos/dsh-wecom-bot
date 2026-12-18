@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { Button, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { BridgeStateView, GroupMemberView, GroupView, PermissionMode, StoreOp } from '../../shared/protocol.ts';
+import type { BridgeStateView, GroupMemberView, GroupView, NotifyMode, PermissionMode, StoreOp } from '../../shared/protocol.ts';
 import { useStoreApply } from '../hooks.ts';
 import {
   SESSION_STATE_LABEL, archiveMember, choiceLabel, effortsFor, modelKey, modelName, parseModelKey, presetLabel,
-  removeMember, sessionActivity, setLabel, setMemberModel, setMemberPermission, updateMember,
+  removeMember, sessionActivity, setLabel, setMemberModel, setMemberPermission, setNotifyMode, updateMember,
 } from '../model.ts';
 import type { OpenSession } from '../types.ts';
 import { IconChevronRight } from './icons.tsx';
@@ -152,6 +152,23 @@ function MemberRow({ member, group, groups, state, disabled, onChanged, onOpenSe
               <Button variant="primary" size="sm" onClick={() => { if (!pending.current) setDetails(false); }}>完成</Button>
             </>}
           >
+            {member.kind === 'user' && (
+              <FactRow label="企业微信通知">
+                <Select
+                  value={member.notifyMode ?? 'all'} disabled={blocked}
+                  aria-label={`${member.id} 的企业微信通知偏好`}
+                  onChange={event => {
+                    const mode = event.target.value as NotifyMode;
+                    if (mode === (member.notifyMode ?? 'all')) return;
+                    void apply([setNotifyMode(member.id, mode)]);
+                  }}
+                >
+                  <option value="all">全部接收</option>
+                  <option value="interactive">部分接收（仅问答与审批）</option>
+                  <option value="none">完全不接收</option>
+                </Select>
+              </FactRow>
+            )}
             <FactRow label="所属分组">
               <Select
                 value={group.id} disabled={blocked} aria-label={`${member.id} 的所属分组`}

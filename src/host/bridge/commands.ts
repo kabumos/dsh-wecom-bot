@@ -1,5 +1,6 @@
 import type { TemplateCard } from '@wecom/aibot-node-sdk';
-import type { BindingRecord, GroupRecord, WorkspaceOption } from '../../shared/protocol.js';
+import type { BindingRecord, GroupRecord, NotifyMode, WorkspaceOption } from '../../shared/protocol.js';
+import { randomUUID } from 'node:crypto';
 import type { SessionController } from '../dsh.js';
 import type { Journal } from '../journal.js';
 import type { Round } from '../rounds.js';
@@ -15,6 +16,7 @@ import {
   groupSessionRefusalText, HELP_TEXT, inline, interactionIgnoredText, interactionSubmittedText, newSessionText, nothingToCompactText,
   pickerSummaryText, questionAccessRefusalText, retiredCommandText, sessionLabel, sessionPickerCard, sessionPickerText, sessionRef,
   sessionSwitchedText, title, workspacePickerCard, workspacePickerText,
+  notifyPreferenceCard, notifyPreferenceLabel, notifySettingsText, notifyPrivateOnlyText, notifyInvalidText, notifySavedText,
 } from './notices.js';
 import type { AccessPolicy } from './policy.js';
 import type { SelectionStore } from './selection.js';
@@ -81,6 +83,11 @@ export interface CommandServices {
   readonly ops: SessionOperations;
   readonly workspaces: WorkspaceService;
   readonly adminWorkspaces: AdminWorkspaceStore;
+  /** This person's own `/notify` preference. */
+  readonly notifyPreferences: {
+    notifyMode(user: string): NotifyMode;
+    setNotifyMode(user: string, mode: NotifyMode): Promise<void>;
+  };
   /** The Session this sender talks to right now; never creates one. */
   current(message: InboundMessage): Promise<TargetInfo>;
   /** Archive `sessionId` and stop pointing any member at it. */
@@ -405,6 +412,24 @@ export async function runCommand(services: CommandServices, scope: CommandScope,
         '分组、Workspace 与模型都可以在 DSH 的插件主页里查看和调整。',
       );
       await reply(lines.join('\n'));
+      return;
+    }
+
+    case 'notify': {
+      if (message.chatType !== 'single') { await reply(notifyPrivateOnlyText()); return; }
+      const currentMode = services.notifyPreferences.notifyMode(message.user);
+      const arg = command.args[0]?.toLowerCase();
+      if (!command.args.length) {
+        const nonce = randomUUID().replace(/-/g, '').slice(0, 12);
+        await scope.replyCards(notifySettingsText(currentMode), [notifyPreferenceCard(currentMode, nonce)]);
+        return;
+      }
+      const mode: NotifyMode | undefined = arg === '1' || arg === 'all' ? 'all'
+        : arg === '2' || arg === 'interactive' ? 'interactive'
+          : arg === '3' || arg === 'none' ? 'none' : undefined;
+      if (command.args.length > 1 || !mode) { await reply(command.args.length > 1 ? notifySettingsText(currentMode) : notifyInvalidText()); return; }
+      await services.notifyPreferences.setNotifyMode(message.user, mode);
+      await reply(notifySavedText(mode));
       return;
     }
 

@@ -25,6 +25,7 @@ export const IconRefresh = icon('IconRefreshOutlineRegular');
 export const IconTrash = icon('IconTrashOutlineRegular');
 export const IconArchive = icon('IconArchiveOutlineRegular');
 export const IconCopy = icon('IconCopyOutlineRegular');
+export const IconPaperPlane = icon('IconPaperPlaneOutlineRegular');
 export const IconCheck = icon('IconCheckOutlineRegular');
 export const IconUser = icon('IconUserOutlineRegular');
 export const IconUsers = icon('IconUsersOutlineRegular');
