@@ -61,6 +61,128 @@ test('splitMarkdownBytes respects the raw budget without adding markers', () => 
   assert.equal(parts.join(''), text);
 });
 
+test('splitMarkdownBytes closes and reopens tilde and long fences with the same fence', () => {
+  for (const [char, len] of [['~', 3], ['`', 4]]) {
+    const fence = char.repeat(len);
+    const text = ['intro', `${fence}js`, ...Array.from({ length: 12 }, (_, i) => `line${i}`), fence, 'tail'].join('\n');
+    const parts = splitMarkdownBytes(text, 44);
+    assert.ok(parts.length > 1, `${char} fence splits`);
+    for (const part of parts) {
+      const opening = part.split('\n').filter(line => line === `${fence}js`).length;
+      const closing = part.split('\n').filter(line => line === fence).length;
+      assert.equal(opening, closing, `${part} has balanced ${char} fences`);
+      assert.ok(byteLength(part) <= 44);
+    }
+    assert.ok(parts.some(part => part.trimEnd().endsWith(fence)));
+    assert.ok(parts.join('\n').includes('line11'));
+    assert.ok(parts.join('\n').includes('tail'));
+  }
+});
+
+test('splitMarkdownBytes keeps a pseudo closing fence inside a code block', () => {
+  const text = ['intro', '```js', 'line0', 'line1', '```js', 'after-pseudo', '```', 'tail'].join('\n');
+  const parts = splitMarkdownBytes(text, 36);
+  assert.ok(parts.length > 1);
+  for (const part of parts) {
+    const lines = part.split('\n');
+    assert.ok(lines.includes('```js'), `${part} opens a fenced block`);
+    assert.ok(lines.includes('```'), `${part} closes a fenced block`);
+  }
+  assert.ok(parts.some(part => part.includes('after-pseudo')));
+  assert.ok(parts.join('\n').includes('tail'));
+});
+
+test('splitMarkdownBytes repeats table header and delimiter in every chunk', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => `| 值${i} | 数据${i} |`);
+  const text = ['intro', '', '| 列A | 列B |', '| --- | :---: |', ...rows, '', 'tail'].join('\n');
+  const parts = splitMarkdownBytes(text, 90);
+  assert.ok(parts.length > 2);
+  for (const part of parts) {
+    const lines = part.split('\n');
+    const header = lines.indexOf('| 列A | 列B |');
+    assert.ok(header >= 0, `table header present in: ${part}`);
+    assert.equal(lines[header + 1], '| --- | :---: |');
+    assert.ok(byteLength(part) <= 90);
+  }
+  const dataRows = parts.flatMap(part => part.split('\n').filter(line => /^\| 值/.test(line)));
+  assert.deepEqual(dataRows, rows);
+});
+
+test('splitMarkdownBytes keeps blockquote prefixes on repeated table headers and fences', () => {
+  const text = [
+    '> intro', '>', '> ```js',
+    ...Array.from({ length: 10 }, (_, i) => `> const q${i} = ${i};`),
+    '> ```', '>', '> | h1 | h2 |', '> | --- | --- |',
+    ...Array.from({ length: 4 }, (_, i) => `> | r${i} | v${i} |`),
+  ].join('\n');
+  const parts = splitMarkdownBytes(text, 62);
+  assert.ok(parts.length > 2);
+  for (const part of parts) {
+    const lines = part.split('\n');
+    assert.ok(lines.every(line => line.length === 0 || line.startsWith('>')), `quoted in: ${part}`);
+    const fences = lines.filter(line => line === '> ```js' || line === '> ```');
+    assert.equal(fences.length % 2, 0, `balanced quoted fences in: ${part}`);
+    if (part.includes('| h1 | h2 |')) assert.ok(part.includes('> | --- | --- |'));
+  }
+});
+
+test('splitMarkdownBytes preserves ordered list numbers and lazy quote continuation', () => {
+  const list = Array.from({ length: 10 }, (_, i) => `${i + 1}. item number ${i + 1} with padding text`).join('\n');
+  const parts = splitMarkdownBytes(list, 62);
+  assert.ok(parts.length > 1);
+  const numbers = parts.flatMap(part => part.split('\n').map(line => /^(\d+)\. /.exec(line)?.[1]).filter(Boolean));
+  assert.deepEqual(numbers, Array.from({ length: 10 }, (_, i) => String(i + 1)));
+
+  const lazy = ['> quoted first line here ok', 'lazy continuation one', 'lazy continuation two'].join('\n');
+  const quoted = splitMarkdownBytes(lazy, 30);
+  assert.ok(quoted.length > 1);
+  for (const part of quoted.slice(1)) assert.ok(part.startsWith('> '), `continuation keeps quote: ${part}`);
+});
+
+test('splitMarkdownBytes breaks a long line only outside inline code, links and emphasis', () => {
+  const line = `${'word '.repeat(14)}**bold text** \`inline code\` [link](https://example.com/path) tail`;
+  const parts = splitMarkdownBytes(line, 60);
+  assert.ok(parts.length > 1);
+  for (const part of parts) assert.ok(byteLength(part) <= 60);
+  const joined = parts.join('');
+  assert.ok(joined.includes('**bold text**'));
+  assert.ok(joined.includes('`inline code`'));
+  assert.ok(joined.includes('[link](https://example.com/path)'));
+  assert.equal(joined.replace(/\s/g, ''), line.replace(/\s/g, ''));
+});
+
+test('splitMarkdownBytes breaks an overlong code line at code points inside the fence', () => {
+  const text = ['```js', 'x'.repeat(150), '```'].join('\n');
+  const parts = splitMarkdownBytes(text, 50);
+  assert.ok(parts.length > 2);
+  const body = [];
+  for (const part of parts) {
+    assert.ok(byteLength(part) <= 50);
+    const lines = part.split('\n');
+    assert.equal(lines[0], '```js');
+    assert.equal(lines[lines.length - 1], '```');
+    body.push(...lines.slice(1, -1));
+  }
+  assert.equal(body.join(''), 'x'.repeat(150));
+});
+
+test('splitMarkdownBytes reflows an oversized table row into rows that keep the header', () => {
+  const text = ['| a | b |', '| --- | --- |', `| ${'x'.repeat(160)} | 值 |`].join('\n');
+  const parts = splitMarkdownBytes(text, 70);
+  assert.ok(parts.length > 1);
+  for (const part of parts) {
+    assert.ok(byteLength(part) <= 70);
+    const lines = part.split('\n').filter(Boolean);
+    assert.equal(lines[0], '| a | b |');
+    assert.equal(lines[1], '| --- | --- |');
+    for (const row of lines.slice(2)) assert.ok(/^\| .* \| .* \|$/.test(row), `row keeps two cells: ${row}`);
+  }
+  const dataCells = parts
+    .flatMap(part => part.split('\n').filter(Boolean).slice(2))
+    .flatMap(row => row.split('|').map(cell => cell.trim()).filter(Boolean));
+  assert.equal(dataCells.join(''), `${'x'.repeat(160)}值`);
+});
+
 test('outbox splits a plain notice, keeps its order and leaves cards unsplit', async () => {
   const sent = [];
   const client = { async sendMessage(chat, body) { sent.push({ chat, body }); return { errcode: 0 }; } };
