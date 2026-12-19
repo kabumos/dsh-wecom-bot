@@ -81,7 +81,8 @@ export interface ApprovalRequest {
 export interface PromptRequest {
   readonly requestId: string;
   readonly sessionId: string;
-  readonly mode: 'queue';
+  /** `queue` appends a turn; `steer` joins the running turn at its next step. */
+  readonly mode: 'queue' | 'steer';
   readonly content: readonly PromptContentPart[];
 }
 
@@ -255,6 +256,11 @@ export interface AgentPresetRegistry {
   list(): Promise<readonly AgentPresetRow[]>;
   /** Metadata of one preset, or of the default when `id` is omitted. */
   resolve(id?: string): Promise<AgentPresetRow>;
+}
+
+/** The slice of `ctx.get('settings')`: DSH's active plugin configuration forms and their live values. */
+export interface SettingsService {
+  describe(): readonly { readonly ns: string; readonly value?: unknown }[];
 }
 
 export interface WorkspaceEntity {

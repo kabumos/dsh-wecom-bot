@@ -172,6 +172,43 @@ test('two messages typed in a row share one Session instead of racing for it', a
   h.stop();
 });
 
+test('plain messages follow DSH\'s busy-send preference, read again for every message', async () => {
+  let busyEnter = 'steer';
+  const h = await harness();
+  const get = h.ctx.get;
+  h.ctx.get = name => name === 'settings'
+    ? { describe: () => [{ ns: 'ui-conversation', value: { busyEnter } }] }
+    : get(name);
+
+  await h.send('第一条');
+  await h.send('第二条');
+  assert.deepEqual(h.ctx.prompts.map(prompt => prompt.mode), ['steer', 'steer']);
+  assert.equal(new Set(h.ctx.prompts.map(prompt => prompt.sessionId)).size, 1, 'both go to the same Session');
+  assert.equal(h.journal.find('dsh.prompt').at(-1).request.mode, 'steer', 'the journal records how the prompt was delivered');
+  await h.endTurn('session-created-1', { promptIds: h.ctx.prompts.map(prompt => prompt.requestId) });
+  assert.deepEqual(
+    h.journal.find('round.complete').filter(round => round.outcome === 'turn-ended').map(round => round.requestId),
+    h.ctx.prompts.map(prompt => prompt.requestId),
+    'both steered messages are accounted for when their shared turn ends',
+  );
+
+  busyEnter = 'queue';
+  await h.send('第三条');
+  assert.equal(h.ctx.prompts.at(-1).mode, 'queue', 'a settings change applies without rebuilding the bridge');
+  h.stop();
+});
+
+test('prompt delivery falls back to Queue when DSH settings cannot be read', async () => {
+  const h = await harness();
+  const get = h.ctx.get;
+  h.ctx.get = name => name === 'settings'
+    ? { describe() { throw new Error('settings unavailable'); } }
+    : get(name);
+  await h.send('你好');
+  assert.equal(h.ctx.prompts.at(-1).mode, 'queue');
+  h.stop();
+});
+
 test('an image message is downloaded and submitted to DSH as an image part', async () => {
   const h = await harness();
   await h.send('', { msgtype: 'image', imageUrl: 'https://img.example/a.png' });

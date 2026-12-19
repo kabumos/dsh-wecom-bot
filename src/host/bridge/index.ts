@@ -6,7 +6,7 @@ import type { BridgeSettings } from '../config.js';
 import { bindingKey, bindingKeyFor } from '../store.js';
 import type {
   ApprovalOutcome, ApprovalRequest, HostContext, Logger, QuestionAnswer, QuestionAnswerItem, QuestionRequest,
-  PromptContentPart, SessionEvent, SessionHandle,
+  PromptContentPart, PromptRequest, SessionEvent, SessionHandle, SettingsService,
 } from '../dsh.js';
 import { nullJournal, type Journal } from '../journal.js';
 import { createObservationStore, type ObservationStore } from '../observation.js';
@@ -397,6 +397,22 @@ export function createBridge(deps: BridgeDeps): Bridge {
     ticket: message => ({ bridge: generation, chat: message.chat, routing: routingGenerations.get(message.chat) ?? 0 }),
   };
 
+  /**
+   * DSH's 「繁忙时的发送行为」 (`ui-conversation.busyEnter`), read for every
+   * plain message so a settings edit applies without rebuilding the bridge.
+   * Queue is also the safe fallback when the setting is absent or unreadable.
+   */
+  function promptMode(): PromptRequest['mode'] {
+    try {
+      const forms = ctx.get?.('settings') as SettingsService | undefined;
+      const entry = forms?.describe().find(row => row.ns === 'ui-conversation');
+      const value = entry?.value as { readonly busyEnter?: unknown } | undefined;
+      return value?.busyEnter === 'steer' ? 'steer' : 'queue';
+    } catch {
+      return 'queue';
+    }
+  }
+
   async function submitPrompt(
     message: InboundMessage, round: Round, content: string,
     images: readonly InboundImage[] = [], files: readonly InboundFile[] = [],
@@ -503,7 +519,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (content) promptContent.push({ type: 'text', text: content });
     promptContent.push(...imageParts);
     if (filePart) promptContent.push(filePart);
-    const request = { requestId: randomUUID(), sessionId, mode: 'queue' as const, content: promptContent };
+    const request = { requestId: randomUUID(), sessionId, mode: promptMode(), content: promptContent };
     // The image bytes are the user's content, not diagnostics: keep them out
     // of the journal while retaining what kind of image was submitted.
     const journalRequest = {
